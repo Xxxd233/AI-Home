@@ -34,7 +34,7 @@ def day_start(s,date):
         for name,value in s["strength"].items():
             if name not in s["today"]:
                 s["strength"][name]=max(0,value-2)
-    s.update(day=date,spent_minutes=0,today={})
+    s.update(day=date,spent_minutes=0,today={},recent=[])
 
 
 def trace(s,t,activity,reason,**details):
@@ -75,6 +75,13 @@ def pick(s,t):
 
 
 def finish(s,t,name,abandoned):
+    if not abandoned and s.get("growth",True):
+        history=s.setdefault("completed_days",{})
+        names=history.setdefault(s["day"],[])
+        if name not in names:
+            names.append(name)
+        if len(history)>180:
+            del history[min(history)]
     completed=s["today"].get(name,0)
     change=-2 if abandoned else int(completed==0)*3
     s["strength"][name]=min(24,max(0,s["strength"].get(name,0)+change))

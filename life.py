@@ -20,6 +20,7 @@ class Settings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     enabled: bool | None=None
     auto_diary: bool | None=None
+    growth: bool | None=None
     reflect: bool | None=None
     dreams: bool | None=None
     viewed_minutes: int | None=Field(default=None,ge=0,le=1440,strict=True)
@@ -31,7 +32,7 @@ class Settings(BaseModel):
 
 
 def initial(stamp):
-    return dict(**interests.defaults(),reflect=False,auto_diary=True,dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
+    return dict(**interests.defaults(),growth=True,completed_days={},reflect=False,auto_diary=True,dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
                 activity="空闲",remaining=0,paused=None,chatting=False,
                 cursor=0,last=stamp,gap_ms=0,history=[],autonomous_cost=0)
@@ -132,6 +133,8 @@ def configure(s,changes,stamp):
     if changes.autonomy is not None:
         s["autonomy"]=changes.autonomy
     advance(s,stamp)
+    if changes.growth is not None:
+        s["growth"]=changes.growth
     if changes.reflect is not None:
         s["reflect"]=changes.reflect
     if changes.auto_diary is not None:

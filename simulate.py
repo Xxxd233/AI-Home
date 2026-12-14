@@ -42,6 +42,7 @@ def worker(days):
     import httpx
     import app
     import life
+    import growth
     import gateway
     import retrieval
     import store
@@ -162,7 +163,10 @@ def worker(days):
     episodes=routine.get("_awakenings",[])
     check(len(episodes)<=days and all(d["episode"]["minutes"]>=30 for _,d in episodes),
           "短睡眠不生成梦境，醒来后按次统计")
-    return {"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
+    habits=growth.habit_view(routine,life.local(routine["last"]).date())
+    check(len(routine["completed_days"])<=180 and (days<180 or bool(habits)),
+          "生活习惯按日期统计，保留不超过 180 个活动日")
+    return {"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 
 
@@ -184,6 +188,7 @@ if __name__=="__main__":
                 print("通过  "+line)
             for day,stage in report["关系阶段记录"]:
                 print(f"第 {day} 天  {stage}")
+            print("近期习惯",report["近期习惯"])
             print("梦境数量",report["梦境数量"],"梦境日记数量",report["梦境日记数量"])
             print("活动分钟",report["活动分钟"])
             print("摘要更新次数",report["摘要更新次数"],"模拟模型请求",report["模拟模型请求"])

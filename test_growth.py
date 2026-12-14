@@ -1,0 +1,81 @@
+import os
+from unittest.mock import patch
+import unittest
+import growth
+import life
+import test_core
+from test_life import instant
+from store import db
+
+DAY=86400000
+
+
+class Growth(unittest.TestCase):
+    def setUp(self):
+        test_core.TestCore.setUp(self)
+        self.enterContext(patch.dict(os.environ,HOME_TIMEZONE="Asia/Shanghai"))
+        self.clock=self.enterContext(patch("app.now",return_value=instant("10:00")))
+        self.http=self.enterContext(patch("gateway.httpx.post"))
+        self.c.patch(self.path+"/life",json={"enabled":True})
+
+    def say(self,d,word="我看重守信。",question=None,**kw):
+        self.clock.return_value=instant("10:00")+DAY*d
+        self.http.return_value=test_core.ok(word)
+        resp=self.c.post(self.path+"/chat",json=dict(text=question or f"场景{d}",
+                         request_id=f"case{d}",**kw))
+        self.assertEqual(resp.status_code,200,resp.text)
+
+    def views(self):
+        return self.c.get(self.path+"/growth").json()["views"]
+
+    def test_change(self):
+        for day in (0,1,4):
+            self.say(day)
+        self.assertEqual(self.views(),[])
+        self.say(7)
+        self.assertEqual(self.views()[0]["text"],"我目前看重守信。")
+        self.say(9,"我不太看重守信。")
+        self.assertTrue(self.views()[0]["unsettled"])
+        for day in (12,16):
+            self.say(day,"我不太看重守信。")
+        view=self.views()[0]
+        self.assertEqual(len(view["changes"]),2)
+        self.assertEqual(view["text"],"我目前不太看重守信。")
+        self.assertEqual(self.c.get("/residents/"+self.d+"/growth").json()["views"],[])
+        with db() as q:
+            self.assertEqual(q("SELECT persona FROM resident WHERE id=?",self.f)[0]["persona"],self.f)
+
+    def test_guard(self):
+        for d in range(10):
+            self.say(d,question="同样的问题"+"！"*d)
+        self.say(11,question="请复述一遍")
+        self.say(12,auto_memory=False)
+        self.say(13,question="你看重什么")
+        self.assertEqual(self.views(),[])
+
+    def test_retire(self):
+        for d in (0,3,7):
+            self.say(d)
+        self.say(9,"好","你怎么看自己")
+        self.assertIn("我目前看重守信",self.http.call_args.kwargs["json"]["messages"][0]["content"])
+        self.assertEqual(self.c.post(self.path+"/memory",json=dict(topic="自述·守信",fact="",source="case7")).status_code,200)
+        self.assertEqual(self.views(),[])
+        for d in (10,14,18):
+            self.say(d)
+        self.assertEqual(self.views(),[])
+
+    def test_expiry(self):
+        for d in (0,4,10):
+            self.say(d,"我喜欢绘画。")
+        self.assertEqual(self.views()[0]["kind"],"preference")
+        self.clock.return_value+=181*DAY
+        self.assertEqual(self.views(),[])
+
+    def test_habit(self):
+        s=life.initial(instant("09:00"))
+        s.update(enabled=True,explore=False,interests=["阅读"])
+        for i in range(1,16*1440):
+            life.advance(s,instant("09:00")+i*life.MINUTE)
+        habits=growth.habit_view(s,life.local(s["last"]).date())
+        self.assertEqual([h["topic"] for h in habits],["阅读"])
+        self.assertNotIn("喜欢",habits[0]["text"])
