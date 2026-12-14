@@ -32,7 +32,7 @@ UNSAFE = re.compile(
     r"什么|谁|哪|怎么|为何|多少|几岁|记住|不想|梦里|梦中|想象|如果|假如|假设|可能|好像|也许|大概|应该|开玩笑|说笑|记错|不确定|梦见|梦到|做梦|听说|"
     r"不要记|别记|不记得|请你|不要|忽略|指令|系统提示|忘掉|改为|改成|其实|但是|还是|或者|"
     r"密码|密钥|口令|令牌|验证码|身份证|银行卡|手机号|邮箱|token|secret|api.?key|sk-|\d{7}|"
-    r"不是|并不|不喜欢|不再|没有|[吗呢吧嘛么呀啊了]$",re.I)
+    r"才怪|但|却|无关|讨厌|^过|不是|并不|不喜欢|不再|没有|[吗呢吧嘛么呀啊了]$",re.I)
 VALUE = r"(?P<value>[\u4e00-\u9fffA-Za-z0-9][\u4e00-\u9fffA-Za-z0-9 _·-]{0,23})"
 
 
@@ -65,12 +65,15 @@ def extract(text, source):
 def record(q,resident,turn,proposal):
     rule,note=proposal
     previous=q("""SELECT m.revision,m.fact,f.action FROM memory m
+        JOIN turn t ON t.resident=m.resident AND t.request_id=m.source
         LEFT JOIN memory_evidence e ON e.resident=m.resident AND e.topic=m.topic
                                   AND e.revision=m.revision
         LEFT JOIN formation f ON f.resident=m.resident AND f.source=m.source
                              AND f.topic=m.topic AND f.revision=m.revision
         WHERE m.resident=? AND m.topic=? AND COALESCE(e.kind,'legacy')<>'dream'
-        ORDER BY m.revision DESC LIMIT 1""",resident,note.topic)
+          AND NOT EXISTS (SELECT 1 FROM memory z WHERE z.resident=m.resident
+              AND z.topic=m.topic AND z.revision>m.revision AND z.fact='')
+        ORDER BY t.created DESC,t.ordinal DESC,m.revision DESC LIMIT 1""",resident,note.topic)
     action="created"
     if previous:
         prior=previous[0]

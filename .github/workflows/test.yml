@@ -22,3 +22,12 @@ jobs:
       - run: python -m unittest -v
         env:
           TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -X utf8 -m unittest -v test_simulate test_snapshots test_archive

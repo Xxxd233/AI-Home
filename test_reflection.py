@@ -115,3 +115,9 @@ class Reflection(unittest.TestCase):
         self.post.side_effect=interrupt
         self.assertEqual(self.decide().json()["status"],"skipped")
         self.assertEqual(self.post.call_count,2)
+
+    def test_recheck_after_answer(self):
+        self.send(video_event="clip")
+        self.post.side_effect=[test_core.ok("[0]"),test_core.ok("我喜欢结尾。")]
+        with patch("reflection.available",side_effect=[True,True,False]):
+            self.assertEqual(self.decide().json()["status"],"skipped")

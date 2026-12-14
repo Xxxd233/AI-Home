@@ -40,6 +40,14 @@ def signal(text):
 
 
 def latest(q,r):
+    state=_history(q,r)
+    boundary=q("SELECT paused FROM boundary WHERE resident=?",r)
+    if boundary:
+        state["paused"]=bool(boundary[0]["paused"])
+    return state
+
+
+def _history(q,r):
     rows=q("SELECT detail FROM relationship_log WHERE resident=? ORDER BY ordinal DESC LIMIT 1",r)
     if rows:
         return json.loads(rows[0]["detail"])["after"]
@@ -63,6 +71,7 @@ def advance(old,day,stamp,repeat,cue,event):
         s["paused"]=cue=="pause"
     fresh=day!=old["day"]
     spent=[0,0,0] if fresh else old["spent"].copy()
+    negative_spent=0 if fresh else old.get("negative_spent",0)
     familiar=int(not repeat and not cue)
     trust=rapport=0
     if event:
@@ -81,9 +90,14 @@ def advance(old,day,stamp,repeat,cue,event):
         s["days"]+=1
     for i,(key,value,cap) in enumerate(zip(("familiarity","trust","rapport"),
                                            (familiar,trust,rapport),(3,4,3))):
-        delta=min(abs(value),cap-spent[i])*(1 if value>=0 else -1)
-        spent[i]=round(spent[i]+abs(delta),2)
+        if key=="trust" and value<0:
+            delta=-min(abs(value),cap-negative_spent)
+            negative_spent=round(negative_spent-delta,2)
+        else:
+            delta=min(value,cap-spent[i])
+            spent[i]=round(spent[i]+delta,2)
         s[key]=round(max(-100,min(100,old[key]+delta)),2)
+    s["negative_spent"]=negative_spent
     s["spent"]=spent
     if s["trust"]>old["trust"]:
         s.update(positive=old["positive"]+1,negative=0)
@@ -106,7 +120,7 @@ def advance(old,day,stamp,repeat,cue,event):
 
 
 def record(q,r,turn,event):
-    old=latest(q,r)
+    old=_history(q,r)
     stamp=turn["created"]
     day=datetime.fromtimestamp(stamp/1000,ZoneInfo(os.getenv("HOME_TIMEZONE","Asia/Shanghai"))).date().isoformat()
     text=turn["question"]
@@ -117,7 +131,7 @@ def record(q,r,turn,event):
     cue=signal(text)
     state=advance(old,day,stamp,repeat,cue,event)
     detail=dict(before=old,after=state,repeat=repeat,cue=cue,
-                event=event.model_dump() if event else None,algorithm=1)
+                event=event.model_dump() if event else None,algorithm=2)
     q("INSERT INTO relationship_log VALUES(?,?,?,?,?,?,?,?,?)",r,turn["request_id"],
       turn["ordinal"],day,fingerprint,event.id if event else None,
       event.kind if event else "chat",stamp,json.dumps(detail,ensure_ascii=False))

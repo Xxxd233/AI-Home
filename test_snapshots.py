@@ -83,3 +83,27 @@ class Versions(unittest.TestCase):
         with patch.dict(os.environ,PROVIDERS=json.dumps(data)):
             with self.assertRaises(RuntimeError):
                 gateway.providers()
+
+    def test_damaged_newest_does_not_block_history(self):
+        for day in ("20300101","20300102"):
+            snapshots.capture(self.f,day,self.key)
+        newest,old=snapshots.versions(self.f)
+        newest.write_bytes(b"broken")
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(httpx.HTTPStatusError):
+                sync_backup.sync(self.c,self.f,temp)
+            self.assertEqual((Path(temp)/("resident-"+self.f)/old.name).read_bytes(),old.read_bytes())
+
+    def test_capacity_warning_and_recovery(self):
+        real_capture=snapshots.capture
+        def capture(r,day,key):
+            if r==self.f:
+                real_capture(r,day,key)
+        with patch.dict(os.environ,HOME_ARCHIVE_KEY=self.key,HOME_TIMEZONE="UTC"), \
+             patch("store.now",return_value=4*3600000),patch("snapshots.capture",side_effect=capture):
+            with patch.object(archive,"LIMIT",1), self.assertLogs("snapshots",level="ERROR"):
+                self.assertEqual(self.c.get(self.path+"/archive").status_code,413)
+                snapshots.daily()
+            self.assertEqual(self.c.get(self.path+"/backup-status").json()["error"],"容量超限")
+            snapshots.daily()
+            self.assertIsNone(self.c.get(self.path+"/backup-status").json()["error"])

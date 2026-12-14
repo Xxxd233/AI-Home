@@ -64,3 +64,18 @@ class Formation(unittest.TestCase):
         low=dict(event_ms=0,importance=1)
         self.assertEqual(fade(low,0),0)
         self.assertGreater(fade(low,age),fade(dict(low,importance=5),age))
+
+    def test_old_correction_does_not_lock_current(self):
+        with patch("gateway.httpx.post",return_value=test_core.ok("好")):
+            self.chat("a","我最喜欢喝红茶")
+            self.chat("b","我最喜欢喝绿茶")
+            self.assertEqual(self.c.post(self.path+"/memory",json=dict(
+                topic="最喜欢的饮料",source="a",fact="原来喜欢白茶")).status_code,200)
+            self.assertEqual(self.lookup("最喜欢的饮料")[0]["source"],"b")
+            self.chat("c","我最喜欢喝乌龙茶")
+            self.assertEqual(self.receipt("c"),"revised")
+            self.assertEqual(self.lookup("最喜欢的饮料")[0]["source"],"c")
+
+    def test_ambiguous(self):
+        for text in ("我喜欢喝茶才怪","我喜欢猫但讨厌狗","我喜欢过你","我喜欢喝茶和你无关"):
+            self.assertIsNone(extract(text,"x"))

@@ -12,6 +12,10 @@ import httpx
 from store import db, now
 
 
+class Unconfirmed(Exception):
+    """A sent request could not be reconciled with the local ledger."""
+
+
 class Unavailable(Exception):
     pass
 
@@ -90,6 +94,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
         start = time.monotonic()
         status, pin, pout, cost = "unconfigured", None, None, None
         transient = False
+        pending = False
         try:
             key = os.getenv(p["key_env"])
             if not key:
@@ -102,6 +107,12 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                 body["max_tokens"]=64 if phase=="question" else 800
             if tools:
                 body["tools"] = tools
+            # Commit a durable marker before sending a potentially billable request.
+            with db() as q:
+                q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,stage,seq)
+                  VALUES(?,?,?,?,?,?,?,?,?,?)""",resident,request_id,p["id"],p["model"],
+                  "pending",0,now(),run_id,stage,seq)
+            pending=True
             response = httpx.post(p["base"].rstrip("/")+"/chat/completions",
                 headers={"Authorization":"Bearer "+key}, json=body,
                 timeout=httpx.Timeout(p["timeout_s"],connect=min(5,p["timeout_s"])))
@@ -117,7 +128,11 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                 pin=pout=None
             elif "usd_in" in p and "usd_out" in p:
                 cost=(pin*p["usd_in"]+pout*p["usd_out"])/1e6
-            msg=data["choices"][0]["message"]
+            choice=data["choices"][0]
+            if choice.get("finish_reason")=="length":
+                status="truncated"
+                continue
+            msg=choice["message"]
             if msg.get("tool_calls"):
                 if not tools or not valid_call(msg["tool_calls"]):
                     continue
@@ -133,10 +148,18 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
         finally:
             if status not in ("unconfigured","cooldown"):
                 circuit.record(p["id"],transient)
-            with db() as q:
-                q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,
-                  input_tokens,output_tokens,estimated_usd,created,run_id,stage,seq)
-                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",resident,request_id,
-                  p["id"],p["model"],status,int(1000*(time.monotonic()-start)),pin,pout,cost,
-                  now(),run_id,stage,seq)
+            if pending:
+                try:
+                    with db() as q:
+                        q("""UPDATE attempt SET status=?,ms=?,input_tokens=?,output_tokens=?,estimated_usd=?
+                             WHERE resident=? AND request_id=? AND run_id=? AND stage=? AND seq=?""",
+                          status,int(1000*(time.monotonic()-start)),pin,pout,cost,
+                          resident,request_id,run_id,stage,seq)
+                except Exception as exc:
+                    raise Unconfirmed from exc
+            elif status in ("unconfigured","cooldown"):
+                with db() as q:
+                    q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,stage,seq)
+                         VALUES(?,?,?,?,?,?,?,?,?,?)""",resident,request_id,p["id"],p["model"],
+                      status,0,now(),run_id,stage,seq)
     raise Unavailable

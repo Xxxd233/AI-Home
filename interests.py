@@ -5,6 +5,10 @@ import re
 OPTIONS=("阅读","散步","绘画","听音乐","照料植物")
 
 
+def fictional(question):
+    return bool(re.search(r"梦|复述|照着说|请说|翻译|扮演|重复|假设|模仿|只回复|输出|虚构|剧本|假如",question))
+
+
 def defaults():
     return dict(explore=True,daily_minutes=720,spent_minutes=0,day="",strength={},
                 today={},recent=[],choices=[],cues={},seed="demo")
@@ -12,7 +16,8 @@ def defaults():
 
 def evidence(q,r):
     # Only the latest, explicitly attributed first-person utterance can supply a hint.
-    rows=q("""SELECT m.source,m.fact,e.excerpt FROM memory m
+    rows=q("""SELECT m.source,m.fact,e.excerpt,t.question FROM memory m
+        JOIN turn t ON t.resident=m.resident AND t.request_id=m.source
         JOIN memory_evidence e ON e.resident=m.resident AND e.topic=m.topic AND e.revision=m.revision
         WHERE m.resident=? AND e.kind='spoken' AND e.speaker='assistant'
         AND NOT EXISTS (SELECT 1 FROM memory newer WHERE newer.resident=m.resident
@@ -20,6 +25,8 @@ def evidence(q,r):
         ORDER BY m.created DESC,m.topic LIMIT 24""",r)
     result={}
     for row in rows:
+        if fictional(row["question"]):
+            continue
         match=re.fullmatch(r"我(?:最近)?(?:想|喜欢|想试试)(阅读|散步|绘画|听音乐|照料植物)[。！!]?",
                            row["excerpt"].strip())
         if match and match[1] in row["fact"]:
@@ -85,6 +92,7 @@ def finish(s,t,name,abandoned):
     completed=s["today"].get(name,0)
     change=-2 if abandoned else int(completed==0)*3
     s["strength"][name]=min(24,max(0,s["strength"].get(name,0)+change))
-    s["today"][name]=completed+1
+    if not abandoned:
+        s["today"][name]=completed+1
     trace(s,t,name,"重复或疲惫，提前结束" if abandoned else "活动完成",
           strength=s["strength"][name])

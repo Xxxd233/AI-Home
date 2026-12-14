@@ -31,7 +31,9 @@ def worker(days):
             raise RuntimeError("禁止连接其他数据库")
 
     sys.addaudithook(guard)
-    os.environ.clear()
+    for key in list(os.environ):
+        if key.upper() not in ("SYSTEMROOT","WINDIR"):
+            del os.environ[key]
     os.environ.update(HOME_DB=str(target),HOME_TIMEZONE="Asia/Shanghai",LAB_KEY="fixture",
                       AUTO_MEMORY="1",PROVIDERS=json.dumps([
         dict(id=name,base="https://"+name+".invalid",model="mock",key_env="LAB_KEY")

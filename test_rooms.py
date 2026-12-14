@@ -119,3 +119,17 @@ class Rooms(unittest.TestCase):
         rooms.reset()
         self.post("@owner/tickets/"+ticket+"/allow",404)
         self.assertEqual(self.c.get("/rooms").json()["locations"][self.f],self.f)
+
+    def test_duplicate_during_and_after(self):
+        self.hall("@owner",self.f)
+        data=dict(text="你好",replies=1,request_id=self.f)
+        def overlap(*args,**kw):
+            self.post("say",409,**data)
+            self.post("say",409,text="你好",replies=1)
+            return test_core.ok("你好")
+        self.http.side_effect=overlap
+        first=self.post("say",**data)
+        self.assertEqual(self.post("say",**data),first)
+        self.post("say",409,**dict(data,text="变化"))
+        self.assertEqual(self.http.call_count,1)
+        self.assertEqual(len(self.scenes(self.f)),2)

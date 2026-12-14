@@ -5,7 +5,7 @@ from time import monotonic
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import gateway
@@ -138,6 +138,7 @@ def publish(room,people,speaker,text):
 
 
 class Scene(BaseModel):
+    request_id:str|None=Field(default=None,pattern=r"^[A-Za-z0-9_-]{1,80}$")
     text:str=Field(min_length=1,max_length=1500,pattern=r"\S")
     address:str|None=None
     replies:int=Field(default=0,ge=0,le=2,strict=True)
@@ -158,11 +159,11 @@ def say(x:Scene):
 
 
 @router.post("/rooms/{resident}/initiate")
-def initiate(resident:str):
+def initiate(resident:str,request_id:str|None=Query(None,pattern=r"^[A-Za-z0-9_-]{1,80}$")):
     if resident==OWNER:
         raise HTTPException(422)
     exists(resident)
-    return exchange(Scene(text="发起交流",address=resident,replies=2),resident)
+    return exchange(Scene(request_id=request_id,text="发起交流",address=resident,replies=2),resident)
 
 
 @router.post("/rooms/{resident}/stop")
@@ -175,6 +176,14 @@ def stop_peer(resident:str):
 
 def exchange(x,initiator):
     with guard:
+        payload=x.model_dump_json()
+        if x.request_id:
+            with store.db() as q:
+                prior=q("SELECT * FROM room_request WHERE initiator=? AND request_id=?",initiator,x.request_id)
+            if prior:
+                if prior[0]["payload"]!=payload or not prior[0]["result"]:
+                    raise HTTPException(409,"请求不一致或上次发言尚未确认")
+                return json.loads(prior[0]["result"])
         room=location(initiator)
         with store.db() as q:
             people=[p for p in q("SELECT id FROM resident ORDER BY id") if location(p["id"])==room]
@@ -188,9 +197,14 @@ def exchange(x,initiator):
         routes=gateway.providers() if x.replies else []
         if x.replies and not routes:
             raise HTTPException(409,"请先配置模型")
-        if room in floor and initiator!=OWNER:
+        if room in floor and (initiator!=OWNER or not x.request_id):
             raise HTTPException(409,"正在交谈")
         token=uuid.uuid4().hex
+        if x.request_id:
+            with store.db() as q:
+                if not q("""INSERT INTO room_request VALUES(?,?,?,NULL)
+                         ON CONFLICT DO NOTHING RETURNING request_id""",initiator,x.request_id,payload):
+                    raise HTTPException(409,"重复请求")
         transcript=[publish(room,ids,OWNER,x.text)] if initiator==OWNER else []
         floor[room]=token
         deadline=monotonic()+60
@@ -209,6 +223,9 @@ def exchange(x,initiator):
             try:
                 result,_,_=gateway.generate(person["id"],"room:"+token,messages,
                                             only=routes[0],phase="room")
+            except gateway.Unconfirmed:
+                status="unconfirmed"
+                break
             except gateway.Unavailable:
                 status="failed"
                 break
@@ -226,7 +243,12 @@ def exchange(x,initiator):
         with guard:
             if floor.get(room)==token:
                 invalidate(room)
-    return dict(status=status,room=room,turn=token,messages=transcript)
+    response=dict(status=status,room=room,turn=token,messages=transcript)
+    if x.request_id:
+        with store.db() as q:
+            q("UPDATE room_request SET result=? WHERE initiator=? AND request_id=?",
+              json.dumps(response,ensure_ascii=False),initiator,x.request_id)
+    return response
 
 
 @router.get("/residents/{r}/scenes")

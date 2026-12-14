@@ -82,3 +82,12 @@ class Relationships(unittest.TestCase):
         self.send("a",auto_memory=False)
         self.assertIsNone(self.state()["last"])
         self.send("b",auto_memory=False,event=dict(id="x",kind="kept"),status=422)
+
+    def test_broken_after_daily_cap(self):
+        for i in range(2):
+            self.send(str(i),event=dict(id=str(i),kind="kept",importance=3))
+        self.send("broken",event=dict(id="b",kind="broken",importance=3))
+        self.assertEqual(self.state()["trust"],1)
+        self.assertEqual(self.state()["positive"],0)
+        self.send("broken2",event=dict(id="b2",kind="broken",importance=3))
+        self.assertEqual(self.state()["trust"],0)

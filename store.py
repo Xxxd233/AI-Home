@@ -20,6 +20,15 @@ CREATE TABLE IF NOT EXISTS memory(
  resident TEXT, topic TEXT, revision INTEGER, fact TEXT NOT NULL, source TEXT NOT NULL,
  created BIGINT NOT NULL, PRIMARY KEY(resident,topic,revision),
  FOREIGN KEY(resident,source) REFERENCES turn(resident,request_id));
+CREATE TABLE IF NOT EXISTS boundary(
+ resident TEXT PRIMARY KEY REFERENCES resident(id), paused INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_options(
+ resident TEXT, request_id TEXT, options TEXT NOT NULL,
+ PRIMARY KEY(resident,request_id),
+ FOREIGN KEY(resident,request_id) REFERENCES turn(resident,request_id));
+CREATE TABLE IF NOT EXISTS room_request(
+ initiator TEXT, request_id TEXT, payload TEXT NOT NULL, result TEXT,
+ PRIMARY KEY(initiator,request_id));
 CREATE TABLE IF NOT EXISTS attempt(
  resident TEXT REFERENCES resident(id), request_id TEXT, provider TEXT, model TEXT,
  status TEXT, ms INTEGER, input_tokens INTEGER, output_tokens INTEGER,

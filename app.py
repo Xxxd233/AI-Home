@@ -19,7 +19,7 @@ from fastapi import FastAPI, Depends, HTTPException, Header
 from pydantic import BaseModel, Field
 from store import db,init,now
 from home_memory import Note, save_note, provenance, recall
-from gateway import generate,Unavailable,providers,circuit
+from gateway import generate,Unconfirmed,Unavailable,providers,circuit
 
 def tick():
     with db() as q:
@@ -66,7 +66,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.5.0",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.5.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -163,6 +163,7 @@ TOOL={"type":"function","function":{"name":"recall","description":"查找自己�
 
 @app.post("/residents/{r}/chat")
 def chat(r:str,x:Chat):
+    options=json.dumps(x.model_dump(exclude={"text","request_id"}),sort_keys=True)
     started=now()
     request=promises.requested(x.text,started) if x.allow_reminder else None
     with lock(r),ExitStack() as stack:
@@ -170,6 +171,9 @@ def chat(r:str,x:Chat):
             persona=get(q,r)["persona"]
             old=q("SELECT * FROM turn WHERE resident=? AND request_id=?",r,x.request_id)
             if old:
+                prior_options=q("SELECT options FROM chat_options WHERE resident=? AND request_id=?",r,x.request_id)
+                if prior_options and prior_options[0]["options"]!=options:
+                    raise HTTPException(409,"重试参数发生变化")
                 if old[0]["question"]!=x.text:
                     raise HTTPException(409)
                 prior=q("SELECT detail FROM relationship_log WHERE resident=? AND source=?",r,x.request_id)
@@ -177,6 +181,8 @@ def chat(r:str,x:Chat):
                 if saved!=(x.relationship_event.model_dump() if x.relationship_event else None):
                     raise HTTPException(409,"Event changed on retry")
                 return with_reminder(q,r,old[0])
+            if q("SELECT 1 FROM attempt WHERE resident=? AND request_id=? AND status='pending'",r,x.request_id):
+                raise HTTPException(409,"上次调用结果待核对，已阻止重复请求")
             event=x.relationship_event
             state=rel.latest(q,r)
             if event:
@@ -198,6 +204,10 @@ def chat(r:str,x:Chat):
             autonomous=living["enabled"] and living.get("autonomy",True)
             allowed=autonomous and not (x.urgent or request or rel.signal(x.text)
                                          or state["paused"] or event)
+            cue=rel.signal(x.text)
+            if cue in ("pause","resume"):
+                q("""INSERT INTO boundary VALUES(?,?) ON CONFLICT(resident)
+                     DO UPDATE SET paused=excluded.paused""",r,int(cue=="pause"))
             contact.cancel(q,r)
             if not living.get("reflect") or rel.signal(x.text)=="pause":
                 reflection.stop(q,r)
@@ -242,6 +252,9 @@ def chat(r:str,x:Chat):
                 messages.extend([dict(role="assistant",content=msg.get("content"),tool_calls=calls),
                     dict(role="tool",tool_call_id=call["id"],content=json.dumps(results,ensure_ascii=False))])
                 msg,model,_=generate(r,x.request_id,messages,run_id=run_id,preferred=preferred)
+        except Unconfirmed:
+            logging.exception("模型调用记账待核对")
+            raise HTTPException(409,"调用结果待核对，请先检查调用记录，避免重复计费") from None
         except Unavailable:
             raise HTTPException(503,"No available provider")
         choice=contact.parse(msg["content"],allowed) if autonomous else ("reply",msg["content"],None,None)
@@ -250,6 +263,7 @@ def chat(r:str,x:Chat):
                 history[0]["ordinal"]+1 if history else 1,x.text,choice[1],model,
                 json.dumps([[m["topic"],m["revision"],m["source"]] for m in refs],ensure_ascii=False),now())[0]
 
+            q("INSERT INTO chat_options VALUES(?,?,?)",r,x.request_id,options)
             if autonomous:
                 contact.save(q,r,turn,choice)
             if x.auto_memory and os.getenv("AUTO_MEMORY","1")=="1":
@@ -388,10 +402,19 @@ def download_archive(r:str):
     except KeyError:
         raise HTTPException(404)
     except OverflowError:
-        raise HTTPException(413,"备份超过 64 MiB")
+        raise HTTPException(413,"备份超过 512 MiB")
     return Response(payload,media_type="application/zip",headers={
         "Cache-Control":"private, no-store",
         "Content-Disposition":f'attachment; filename="AI-Home-{r}-{now()}.zip"'})
+
+
+@app.get("/residents/{r}/backup-status")
+def backup_status(r:str):
+    with db() as q:
+        get(q,r)
+    versions=snapshots.versions(r)
+    return dict(enabled=bool(os.getenv("HOME_ARCHIVE_KEY")),error=snapshots.failures.get(r),
+                latest=versions[0].name[:8] if versions else None)
 
 
 @app.get("/residents/{r}/snapshots")
@@ -580,6 +603,8 @@ def decide_reflection(r:str,source:str,action:Literal["skip","run"]):
         logging.exception("反思请求未完成")
         status,questions,answer="failed",[],None
     with lock(r),db() as q:
+        if status=="answered" and (now()-item["created"]>=reflection.DAY or not reflection.available(q,r,now())):
+            status,answer="skipped",None
         q("""UPDATE reflection SET status=?,questions=?,answer=?
              WHERE resident=? AND source=? AND status='running' AND run_id=?""",
           status,json.dumps(questions,ensure_ascii=False),answer,r,source,item["run_id"])

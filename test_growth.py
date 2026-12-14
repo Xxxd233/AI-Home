@@ -79,3 +79,13 @@ class Growth(unittest.TestCase):
         habits=growth.habit_view(s,life.local(s["last"]).date())
         self.assertEqual([h["topic"] for h in habits],["阅读"])
         self.assertNotIn("喜欢",habits[0]["text"])
+
+    def test_dream_and_whitespace(self):
+        for d in (0,3,8):
+            self.say(d,"我喜欢绘画。",f"昨晚的梦境第{d}幕有什么？")
+        self.assertEqual(self.views(),[])
+        with db() as q:
+            self.assertEqual(q("SELECT * FROM memory WHERE resident=?",self.f),[])
+        for d in (10,14,18):
+            self.say(d,"我喜欢绘画。  \n")
+        self.assertEqual(self.views()[0]["topic"],"绘画")

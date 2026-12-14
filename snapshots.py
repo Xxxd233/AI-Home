@@ -75,6 +75,9 @@ def capture(r,day,key):
             old.unlink()
 
 
+failures={}
+
+
 def daily():
     zone=ZoneInfo(os.getenv("HOME_TIMEZONE","Asia/Shanghai"))
     local=datetime.fromtimestamp(store.now()/1000,zone)
@@ -87,7 +90,9 @@ def daily():
     for row in residents:
         try:
             capture(row["id"],local.strftime("%Y%m%d"),key)
-        except Exception:
+            failures.pop(row["id"],None)
+        except Exception as exc:
+            failures[row["id"]]="容量超限" if isinstance(exc,OverflowError) else "备份失败，请检查服务日志"
             LOG.exception("自动备份失败 %s",row["id"])
 
 

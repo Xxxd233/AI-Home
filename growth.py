@@ -38,7 +38,7 @@ def derive(rows,today):
     seen=set()
     for row in rows:
         parsed=statement(row["answer"])
-        if not parsed or SELF_QUERY.search(row["question"]):
+        if not parsed or SELF_QUERY.search(row["question"]) or interests.fictional(row["question"]):
             continue
         day=life.local(row["created"]).date()
         if not 0<=(today-day).days<PERIOD:
@@ -78,15 +78,15 @@ def derive(rows,today):
 
 def profile(q,r,state,stamp):
     today=life.local(stamp).date()
-    rows=q("""SELECT t.created,t.question,t.answer,m.source FROM memory m
+    rows=q("""SELECT t.created,t.question,t.answer,m.source,e.excerpt FROM memory m
         JOIN turn t ON t.resident=m.resident AND t.request_id=m.source
         JOIN memory_evidence e ON e.resident=m.resident AND e.topic=m.topic AND e.revision=m.revision
         WHERE m.resident=? AND e.kind='spoken' AND e.speaker='assistant'
-        AND m.fact<>'' AND e.excerpt=t.answer AND t.created BETWEEN ? AND ?
+        AND m.fact<>'' AND t.created BETWEEN ? AND ?
         AND NOT EXISTS (SELECT 1 FROM memory z WHERE z.resident=m.resident AND z.topic=m.topic
           AND z.revision>m.revision AND (z.fact='' OR z.source=m.source))
         ORDER BY t.created,t.ordinal""",r,stamp-(PERIOD+1)*86400000,stamp)
-    return dict(as_of=today.isoformat(),habits=habit_view(state,today),views=derive(rows,today))
+    return dict(as_of=today.isoformat(),habits=habit_view(state,today),views=derive((row for row in rows if row["answer"].strip()==row["excerpt"].strip()),today))
 
 
 def context(profile):
@@ -99,7 +99,7 @@ def observe(q,r,turn):
     parsed=statement(turn["answer"])
     if not parsed or len(turn["answer"])>80 or SELF_QUERY.search(turn["question"]):
         return
-    if re.search(r"复述|照着说|请说|翻译|扮演|重复|假设|模仿|只回复|输出|梦见|梦里",turn["question"]):
+    if interests.fictional(turn["question"]):
         return
     _,name,_=parsed
     topic="自述·"+name

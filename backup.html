@@ -37,15 +37,20 @@ el('form').onsubmit=async e=>{
   const response=await fetch('/residents/'+encodeURIComponent(id)+path,{
    headers:{Authorization:'Bearer '+el('key').value.trim()},cache:'no-store',redirect:'error'});
   if(!response.ok){
-   info.textContent=({401:'主人令牌不正确。',404:'找不到这位居民。',413:'备份超过 64 MiB，未下载。'})[response.status]||'导出失败，请检查服务。';
+   info.textContent=({401:'主人令牌不正确。',404:'找不到这位居民。',413:'备份超过 512 MiB，未下载。'})[response.status]||'导出失败，请检查服务。';
    return
   }
   if(action==='list'){
    const names=await response.json();
+   const check=await fetch('/residents/'+encodeURIComponent(id)+'/backup-status',{
+    headers:{Authorization:'Bearer '+el('key').value.trim()},cache:'no-store',redirect:'error'});
+   const status=check.ok?await check.json():{error:'无法核实备份状态'};
    versions.replaceChildren();
    for(const file of names)versions.add(new Option(file.slice(0,4)+'-'+file.slice(4,6)+'-'+file.slice(6,8)+' · '+file.slice(9,17),file));
    versions.hidden=el('history').hidden=!names.length;
    info.textContent=names.length?'已找到 '+names.length+' 个版本，请重新输入令牌后下载。':'暂无自动备份。';
+   if(status.error)info.textContent='警告：'+status.error+'。'+info.textContent;
+   else if(!status.enabled)info.textContent='自动备份未开启。'+info.textContent;
    return
   }
   const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');

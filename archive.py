@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import io
+import tempfile
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,8 @@ TABLES = dict(resident="id", turn="ordinal", memory="topic,revision",
               memory_evidence="topic,revision", memory_labels="topic,revision",
               formation="source", relationship_log="ordinal", promise="created,id",
               attempt="created,request_id,seq", life="resident", contact="source", dream="woke", reflection="source", shared_scene="created,event_id")
-LIMIT = 64*1024*1024
+TABLES.update(boundary="resident",chat_options="request_id")
+LIMIT = 512*1024*1024
 
 
 def encode(value):
@@ -51,8 +53,12 @@ def readable(table, row):
 def export(r):
     if not re.fullmatch("[a-z0-9_-]{1,40}",r):
         raise KeyError(r)
-    data=io.BytesIO()
-    txt=io.BytesIO(b"\xef\xbb\xbf")
+    with tempfile.TemporaryFile() as data, tempfile.TemporaryFile() as txt:
+        txt.write(b"\xef\xbb\xbf")
+        return _pack(r,data,txt)
+
+
+def _pack(r,data,txt):
     counts={}
     with store.db() as q:
         q("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
@@ -75,29 +81,43 @@ def export(r):
                     break
             if not counts["resident"]:
                 raise KeyError(r)
-    files={"memory.txt":txt.getvalue(),"restore.jsonl":data.getvalue()}
-    meta=dict(version=6,resident=r,counts=counts,created=store.now(),
-              sha256={k:digest(v) for k,v in files.items()})
+    hashes={}
     buf=io.BytesIO()
     with ZipFile(buf,"w",ZIP_DEFLATED) as z:
-        for name,content in files.items():
-            z.writestr(name,content)
+        for name,stream in (("memory.txt",txt),("restore.jsonl",data)):
+            stream.seek(0)
+            checksum=hashlib.sha256()
+            with z.open(name,"w") as dest:
+                while block:=stream.read(1024*1024):
+                    checksum.update(block)
+                    dest.write(block)
+            hashes[name]=checksum.hexdigest()
+        meta=dict(version=7,resident=r,counts=counts,created=store.now(),sha256=hashes)
         z.writestr("manifest.json",encode(meta))
     return buf.getvalue()
 
 
 def restore(source,target):
     with ZipFile(source) as z:
-        if sorted(z.namelist())!=["manifest.json","memory.txt","restore.jsonl"] or sum(
-                item.file_size for item in z.infolist())>LIMIT+8192:
+        if (sorted(z.namelist())!=["manifest.json","memory.txt","restore.jsonl"]
+                or z.getinfo("manifest.json").file_size>8192
+                or sum(item.file_size for item in z.infolist())>LIMIT+8192):
             raise ValueError("文件清单或体积异常")
         meta=json.loads(z.read("manifest.json"))
         r=meta["resident"]
-        if meta["version"] not in (1,2,3,4,5,6) or not re.fullmatch("[a-z0-9_-]{1,40}",r):
+        if meta["version"] not in (1,2,3,4,5,6,7) or not re.fullmatch("[a-z0-9_-]{1,40}",r):
             raise ValueError("备份版本或居民编号异常")
-        raw=z.read("restore.jsonl")
-        if meta["sha256"]!={"memory.txt":digest(z.read("memory.txt")),"restore.jsonl":digest(raw)}:
+        hashes={}
+        for name in ("memory.txt","restore.jsonl"):
+            with z.open(name) as stream:
+                hashes[name]=hashlib.file_digest(stream,"sha256").hexdigest()
+        if meta["sha256"]!=hashes:
             raise ValueError("校验失败")
+        with z.open("restore.jsonl") as rows:
+            return _restore(rows,target,r,meta)
+
+
+def _restore(rows,target,r,meta):
     target=Path(target)
     if target.suffix!=".sqlite":
         raise ValueError("目标必须为新 .sqlite 文件")
@@ -105,6 +125,8 @@ def restore(source,target):
     try:
         store.init(sqlite_path=target)
         counts=dict.fromkeys(TABLES,0)
+        if meta["version"]<7:
+            meta["counts"].update(boundary=0,chat_options=0)
         if meta["version"]<6:
             meta["counts"].setdefault("shared_scene",0)
         if meta["version"]<5:
@@ -117,7 +139,7 @@ def restore(source,target):
             meta["counts"]["life"]=0
         with store.db(sqlite_path=target) as q:
             columns={t:[c["name"] for c in q(f"PRAGMA table_info({t})")] for t in TABLES}
-            for line in io.BytesIO(raw):
+            for line in rows:
                 table,row=json.loads(line)
                 if table not in columns or set(row)!=set(columns[table]):
                     raise ValueError("字段不匹配")

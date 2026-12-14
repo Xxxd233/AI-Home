@@ -19,6 +19,7 @@ def sync(client,r,folder):
     url=f"/residents/{r}/snapshots"
     names=client.get(url).raise_for_status().json()
     count=0
+    failure=None
     for name in names:
         if not re.fullmatch(r"[0-9]{8}-[a-f0-9]{64}\.aih",name):
             raise ValueError("版本名异常")
@@ -26,13 +27,22 @@ def sync(client,r,folder):
         path=Path(folder)/("resident-"+r)/name
         if path.exists() and archive.digest(path.read_bytes())==expected:
             continue
-        data=client.get(url+"/"+name).raise_for_status().content
-        if archive.digest(data)!=expected:
-            raise ValueError("下载校验失败")
+        try:
+            data=client.get(url+"/"+name).raise_for_status().content
+            if archive.digest(data)!=expected:
+                raise ValueError("下载校验失败")
+        except (httpx.HTTPError,ValueError) as exc:
+            if isinstance(exc,httpx.HTTPStatusError) and exc.response.status_code in (401,403):
+                raise
+            print("版本下载失败，继续同步其余版本",name,type(exc).__name__,flush=True)
+            failure=exc
+            continue
         if path.exists():
             path.rename(path.with_suffix("."+secrets.token_hex(6)+".damaged"))
         snapshots.atomic_write(path,data)
         count+=1
+    if failure is not None:
+        raise failure
     return count
 
 
@@ -78,7 +88,7 @@ def main():
             try:
                 print("本次新增或修复",sync(client,args.resident,args.folder),"份",flush=True)
             except (httpx.HTTPError,OSError,ValueError) as exc:
-                if not args.watch or (isinstance(exc,httpx.HTTPStatusError) and exc.response.status_code in (401,403,404)):
+                if not args.watch or (isinstance(exc,httpx.HTTPStatusError) and exc.response.status_code in (401,403)):
                     raise
                 print("同步失败，15 分钟后重试",type(exc).__name__,flush=True)
             if not args.watch:
