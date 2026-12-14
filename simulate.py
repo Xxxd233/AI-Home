@@ -1,0 +1,168 @@
+"""Run built-in fictional scenarios in a disposable Python subprocess."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def simulate(days=30):
+    if type(days) is not int or not 7 <= days <= 365:
+        raise ValueError("模拟天数必须为 7 到 365")
+    with tempfile.TemporaryDirectory(prefix="home-lab-") as folder:
+        env={k:os.environ[k] for k in ("SYSTEMROOT","WINDIR") if k in os.environ}
+        result=subprocess.run(
+            [sys.executable,"-I","-B","-X","utf8",str(Path(__file__).resolve()),"--worker",str(days)],
+            cwd=folder,env=env,stdout=subprocess.PIPE,encoding="utf-8",timeout=120,check=True)
+        return json.loads(result.stdout)
+
+
+def worker(days):
+    if not sys.flags.isolated or not Path.cwd().name.startswith("home-lab-") or any(Path.cwd().iterdir()):
+        raise RuntimeError("模拟只能从独立空目录启动")
+    target=Path.cwd()/"lab.sqlite"
+
+    def guard(event,args):
+        if event in ("socket.connect","socket.getaddrinfo","socket.sendto","socket.bind"):
+            raise RuntimeError("模拟禁止联网")
+        if event=="sqlite3.connect" and args[0]!=str(target):
+            raise RuntimeError("禁止连接其他数据库")
+
+    sys.addaudithook(guard)
+    os.environ.clear()
+    os.environ.update(HOME_DB=str(target),HOME_TIMEZONE="Asia/Shanghai",LAB_KEY="fixture",
+                      AUTO_MEMORY="1",PROVIDERS=json.dumps([
+        dict(id=name,base="https://"+name+".invalid",model="mock",key_env="LAB_KEY")
+        for name in ("primary","backup")]))
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from datetime import datetime,timezone
+    from types import SimpleNamespace
+    import httpx
+    import app
+    import gateway
+    import retrieval
+    import store
+
+    start=int(datetime(2030,1,1,1,tzinfo=timezone.utc).timestamp()*1000)
+    stamp=start
+
+    class VirtualDate(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return cls.fromtimestamp(stamp/1000,tz)
+
+    app.now=gateway.now=store.now=lambda:stamp
+    retrieval.datetime=VirtualDate
+    retrieval.clock=SimpleNamespace(time_ns=lambda:stamp*1000000)
+    gateway.time=SimpleNamespace(monotonic=lambda:(stamp-start)/1000)
+    mode="normal"
+    calls=0
+
+    def mock(url,**kwargs):
+        nonlocal calls
+        calls+=1
+        if mode=="offline":
+            raise httpx.ConnectError("simulated")
+        if mode=="failover" and url.startswith("https://primary.invalid/"):
+            return httpx.Response(502)
+        msg="我会按时提醒你。" if mode=="promise" else "收到。"
+        return httpx.Response(200,json={"choices":[{"message":{"content":msg}}]})
+
+    gateway.httpx.post=mock
+    checks=[]
+    def check(condition,name):
+        if not condition:
+            raise RuntimeError("模拟未通过："+name)
+        checks.append(name)
+
+    app.init()
+    for name in ("lab_a","lab_b"):
+        app.create(app.Resident(id=name,persona="虚构测试样本"))
+    a,b="lab_a","lab_b"
+    def say(key,text,who=a,**kw):
+        return app.chat(who,app.Chat(request_id=key,text=text,**kw))
+
+    def recall(who,query):
+        return app.search_memory(who,app.Lookup(text=query))
+
+    say("tea","我最喜欢喝红茶")
+    say("tea","我最喜欢喝绿茶",b)
+    check([r["fact"] for r in recall(b,"最喜欢的饮料")]==["我记得对方最喜欢喝绿茶。"],
+          "同一请求编号下两位居民记忆隔离")
+    for i in range(10):
+        say("repeat"+str(i),"我最喜欢喝红茶")
+    check(app.relationship_state(a)["familiarity"]==1 and
+          recall(a,"最喜欢的饮料")[0]["revision"]==1,"重复十次不刷关系或记忆版本")
+    mode="promise"
+    item=say("timer","5分钟后提醒我喝水",allow_reminder=True)["reminder"]
+    check(item and item["due"]==start+300000,"明确约定按虚拟时钟登记")
+    stamp+=600000
+    app.init()
+    app.tick()
+    app.tick()
+    check(len(app.list_reminders(a))==1 and not app.list_reminders(b),"模拟停机后只补发一次")
+    app.manage_reminder(a,item["id"],"ack")
+    check(app.relationship_state(a)["reminder_stats"]["delayed"]==1,"延误与确认分别入账")
+    mode="offline"
+    before=app.relationship_state(a)
+    try:
+        say("down","我最喜欢喝咖啡")
+    except app.HTTPException as exc:
+        check(exc.status_code==503 and before==app.relationship_state(a)
+              and recall(a,"最喜欢的饮料")[0]["revision"]==1,"断网不修改关系和记忆")
+    else:
+        raise RuntimeError("断网模拟未生效")
+    mode="failover"
+    check(say("switch","聊聊花园")["model"]=="backup/mock","主线路故障时切到备用")
+    mode="normal"
+    check(say("cool","看看花园")["model"]=="backup/mock","故障冷却期跳过主线路")
+    stages=[[1,before["stage"]]]
+    for day in range(1,days):
+        stamp=start+day*86400000
+        if day==1:
+            say("change","我现在最喜欢喝乌龙茶")
+            check(recall(a,"昨天最喜欢的饮料")[0]["source"]=="tea","跨天按原时间召回")
+        if day==days//2:
+            idle=app.relationship_state(b)
+            check(idle["inactive_days"]==day and idle["trust"]==0,"离线不扣信任")
+        event={1:dict(id="one",kind="kept",importance=2),
+               2:dict(id="two",kind="kept"),
+               3:dict(id="garden",kind="cooperate",importance=2),
+               4:dict(id="talk",kind="disagree"),
+               5:dict(id="fix",kind="repair",resolves="talk")}.get(day)
+        turn=say("day"+str(day),f"第{day+1}天观察花园",relationship_event=event)
+        if day==1:
+            check(turn["model"]=="primary/mock","冷却结束恢复主线路")
+        state=app.relationship_state(a)
+        if stages[-1][1]!=state["stage"]:
+            stages.append([day+1,state["stage"]])
+    check(state["stage"]=="默契逐渐形成" and not state["open"] and state["version"]==4,
+          "关系逐步变化，分歧修复后不反复总结")
+    check(recall(a,"第一次最喜欢的饮料")[0]["source"]=="tea" and
+          recall(a,"最喜欢的饮料")[0]["source"]=="change","旧版本仍可追溯")
+    check(not app.list_reminders(a) and len(app.list_reminders(a,"read"))==1,"已确认提醒不重发")
+    return {"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
+            "关系阶段记录":stages,"摘要更新次数":state["version"]}
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description="AI 小屋隔离模拟")
+    parser.add_argument("--days",type=int,default=30)
+    parser.add_argument("--json",action="store_true")
+    parser.add_argument("--worker",type=int,help=argparse.SUPPRESS)
+    args=parser.parse_args()
+    if args.worker is not None:
+        print(json.dumps(worker(args.worker)))
+    else:
+        report=simulate(args.days)
+        if args.json:
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+        else:
+            print(f"AI 小屋模拟报告 · {args.days} 天 · 2 名虚构居民")
+            for line in report["通过"]:
+                print("通过  "+line)
+            for day,stage in report["关系阶段记录"]:
+                print(f"第 {day} 天  {stage}")
+            print("摘要更新次数",report["摘要更新次数"],"模拟模型请求",report["模拟模型请求"])
