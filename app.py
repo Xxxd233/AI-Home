@@ -48,7 +48,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.3.5",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.3.6",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
 def lock(r):
@@ -310,3 +310,34 @@ def manage_reminder(r:str,key:str,action:Literal["ack","cancel"]):
         if result is False:
             raise HTTPException(409,"Invalid reminder state")
         return result
+
+
+import archive
+from pathlib import Path
+from fastapi.responses import HTMLResponse, Response
+
+# Only the static form is public. All data requests use the normal owner token.
+downloads=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+
+
+@downloads.get("/")
+def download_form():
+    return HTMLResponse(Path(__file__).with_name("backup.html").read_text(encoding="utf8"),
+        headers={"Cache-Control":"no-store","Content-Security-Policy":
+                 "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'"})
+
+
+app.mount("/backup",downloads)
+
+
+@app.get("/residents/{r}/archive")
+def download_archive(r:str):
+    try:
+        payload=archive.export(r)
+    except KeyError:
+        raise HTTPException(404)
+    except OverflowError:
+        raise HTTPException(413,"备份超过 64 MiB")
+    return Response(payload,media_type="application/zip",headers={
+        "Cache-Control":"private, no-store",
+        "Content-Disposition":f'attachment; filename="AI-Home-{r}-{now()}.zip"'})

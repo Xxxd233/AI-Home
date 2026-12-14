@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>记忆备份 · AI 小屋</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff3eb;color:#203e34;font:16px/1.7 system-ui,sans-serif}
+main{max-width:31rem;background:white;margin:8vh auto;padding:clamp(22px,5vw,44px);border-radius:22px;box-shadow:0 12px 50px #2043310d}
+small{color:#577766;font-weight:650;letter-spacing:.08em}h1{margin:8px 0}p{color:#53645b}
+input,button{width:100%;font:inherit;padding:10px 13px;border-radius:10px;border:1px solid #b9cabf;margin:5px 0 16px}
+button{background:#265740;color:white;cursor:pointer;border:none}button:disabled{opacity:.6}output{display:block;color:#723c19}
+</style>
+<main><small>AI 小屋　/　数据管理</small><h1>导出记忆</h1>
+<p>每次备份一位居民。解压后打开 memory.txt 就能阅读，恢复时请保留完整 ZIP。</p>
+<form id="form" autocomplete="off" method="post">
+<label>居民编号<input id="resident" required pattern="[a-z0-9_\-]{1,40}" maxlength="40" placeholder="创建居民时使用的 ID"></label>
+<label>主人令牌<input id="key" type="password" autocomplete="off" required placeholder="HOME_TOKEN"></label>
+<p>文件未加密，包含私人对话和已撤回的历史版本。请只在自己的电脑上下载。</p>
+<button id="save">下载备份 ZIP</button><output id="msg" aria-live="polite"></output></form></main>
+<script>
+const el=id=>document.getElementById(id);
+el('form').onsubmit=async e=>{
+ e.preventDefault();
+ const info=el('msg'),id=el('resident').value;
+ if(!window.isSecureContext){info.textContent='请通过 HTTPS 或本机 localhost 打开。';return}
+ el('save').disabled=true;
+ info.textContent='正在整理备份…';
+ try{
+  const response=await fetch('/residents/'+encodeURIComponent(id)+'/archive',{
+   headers:{Authorization:'Bearer '+el('key').value.trim()},cache:'no-store',redirect:'error'});
+  if(!response.ok){
+   info.textContent=({401:'主人令牌不正确。',404:'找不到这位居民。',413:'备份超过 64 MiB，未下载。'})[response.status]||'导出失败，请检查服务。';
+   return
+  }
+  const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');
+  a.href=url;a.download='AI-Home-'+id+'-'+Date.now()+'.zip';
+  document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+  info.textContent='已请求下载，请在浏览器下载记录中确认。'
+ }catch{info.textContent='连接失败，请检查服务和令牌。'}
+ finally{el('key').value='';el('save').disabled=false}
+};
+</script></html>

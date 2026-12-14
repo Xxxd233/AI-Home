@@ -27,14 +27,14 @@ def now():
     return time.time_ns() // 1000000
 
 @contextmanager
-def db():
-    url = os.getenv("DATABASE_URL")
+def db(*, sqlite_path=None):
+    url = os.getenv("DATABASE_URL") if sqlite_path is None else None
     if url:
         import psycopg
         from psycopg.rows import dict_row
         conn = psycopg.connect(url, row_factory=dict_row)
     else:
-        conn = sqlite3.connect(os.getenv("HOME_DB","home.sqlite"), timeout=10)
+        conn = sqlite3.connect(sqlite_path or os.getenv("HOME_DB","home.sqlite"), timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
     try:
@@ -46,8 +46,8 @@ def db():
     finally:
         conn.close()
 
-def init():
-    with db() as q:
+def init(*, sqlite_path=None):
+    with db(sqlite_path=sqlite_path) as q:
         for sql in DDL.split(";"):
             if sql.strip():
                 q(sql)
@@ -59,7 +59,7 @@ def init():
         q("CREATE INDEX IF NOT EXISTS due_tasks ON promise(state,planned)")
         q("CREATE INDEX IF NOT EXISTS rel_day ON relationship_log(resident,day_key,fingerprint)")
         # Additive upgrade from 0.1. Keep prior usage records as legacy rows.
-        if os.getenv("DATABASE_URL"):
+        if sqlite_path is None and os.getenv("DATABASE_URL"):
             columns={x["column_name"] for x in q(
                 "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='attempt'")}
         else:
