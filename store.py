@@ -50,6 +50,7 @@ def db(*, sqlite_path=None):
         conn.close()
 
 def init(*, sqlite_path=None):
+    import reflection
     with db(sqlite_path=sqlite_path) as q:
         for sql in DDL.split(";"):
             if sql.strip():
@@ -62,6 +63,7 @@ def init(*, sqlite_path=None):
         q(life.SCHEMA)
         q(contact.SCHEMA)
         q(dreams.SCHEMA)
+        q(reflection.SCHEMA)
         q("CREATE INDEX IF NOT EXISTS due_tasks ON promise(state,planned)")
         q("CREATE INDEX IF NOT EXISTS rel_day ON relationship_log(resident,day_key,fingerprint)")
         # Additive upgrade from 0.1. Keep prior usage records as legacy rows.

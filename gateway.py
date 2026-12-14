@@ -16,9 +16,9 @@ class Unavailable(Exception):
     pass
 
 
-def providers():
+def providers(variable="PROVIDERS"):
     try:
-        items = json.loads(os.getenv("PROVIDERS", "[]"))
+        items = json.loads(os.getenv(variable, "[]"))
         valid = isinstance(items, list) and len(items) <= 12
         if not valid:
             raise ValueError
@@ -80,10 +80,12 @@ def valid_call(calls):
             and len(topic)<=80)
 
 
-def generate(resident, request_id, messages, tools=None, *, run_id=None, preferred=None):
+def generate(resident, request_id, messages, tools=None, *, run_id=None, preferred=None, only=None, phase=None):
     run_id = run_id or uuid.uuid4().hex
     stage = "after_tool" if messages[-1]["role"]=="tool" else "chat"
-    routes = sorted(providers(),key=lambda p:p["id"]!=preferred)
+    if phase:
+        stage = phase
+    routes = [only] if only else sorted(providers(),key=lambda p:p["id"]!=preferred)
     for seq,p in enumerate(routes,1):
         start = time.monotonic()
         status, pin, pout, cost = "unconfigured", None, None, None
@@ -96,6 +98,8 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                 status = "cooldown"
                 continue
             body = dict(model=p["model"], messages=messages,stream=False)
+            if phase:
+                body["max_tokens"]=64 if phase=="question" else 800
             if tools:
                 body["tools"] = tools
             response = httpx.post(p["base"].rstrip("/")+"/chat/completions",
