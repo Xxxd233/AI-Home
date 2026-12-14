@@ -9,6 +9,7 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
+import household
 import archive
 import snapshots
 
@@ -63,6 +64,15 @@ def main():
     pull.add_argument("resident")
     pull.add_argument("folder",type=Path)
     pull.add_argument("--watch",action="store_true")
+    family=commands.add_parser("family-sync")
+    family.add_argument("url")
+    family.add_argument("folder",type=Path)
+    family.add_argument("--watch",action="store_true")
+    for name in ("family-check","family-restore"):
+        job=commands.add_parser(name)
+        job.add_argument("source",type=Path)
+        if name=="family-restore":
+            job.add_argument("target",type=Path)
     for name in ("restore","unpack"):
         job=commands.add_parser(name)
         job.add_argument("source",type=Path)
@@ -71,7 +81,11 @@ def main():
     if args.command=="key":
         print(secrets.token_hex(32))
         return
-    if args.command!="sync":
+    if args.command in ("family-check","family-restore"):
+        report=household.recover(args.source,getpass("备份密钥：").strip(),getattr(args,"target",None))
+        print("已恢复" if args.command=="family-restore" else "恢复演练通过",report)
+        return
+    if args.command not in ("sync","family-sync"):
         raw=snapshots.unlock(args.source.read_bytes(),getpass("备份密钥：").strip())
         if args.command=="restore":
             print("已恢复",archive.restore(io.BytesIO(raw),args.target))
@@ -82,11 +96,17 @@ def main():
         return
     validate(args.url)
     token=getpass("主人令牌：").strip()
+    if args.command=="family-sync":
+        key=getpass("备份密钥（仅本机校验）：").strip()
+        snapshots.cipher(key)
     with httpx.Client(base_url=args.url,headers={"Authorization":"Bearer "+token},
                       follow_redirects=False,trust_env=False,timeout=90) as client:
         while True:
             try:
-                print("本次新增或修复",sync(client,args.resident,args.folder),"份",flush=True)
+                if args.command=="family-sync":
+                    print("新增或修复数据块",household.pull(client,args.folder,key),flush=True)
+                else:
+                    print("本次新增或修复",sync(client,args.resident,args.folder),"份",flush=True)
             except (httpx.HTTPError,OSError,ValueError) as exc:
                 if not args.watch or (isinstance(exc,httpx.HTTPStatusError) and exc.response.status_code in (401,403)):
                     raise

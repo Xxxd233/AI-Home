@@ -1,3 +1,5 @@
+import household
+import re
 import rooms
 import growth
 import reflection
@@ -66,7 +68,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.5.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.5.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -439,6 +441,29 @@ def snapshot_download(r:str,name:str):
             return Response(data,media_type="application/octet-stream",headers={
                 "Cache-Control":"private, no-store","Content-Disposition":f'attachment; filename="{name}"'})
     raise HTTPException(404)
+
+
+@app.get("/household/backups")
+def family_versions():
+    return household.versions(household.root())
+
+
+@app.get("/household/status")
+def family_status():
+    names=family_versions()
+    return dict(enabled=os.getenv("HOME_FAMILY_BACKUP")=="1" and bool(os.getenv("HOME_ARCHIVE_KEY")),
+                latest=names[0] if names else None,error=household.ERROR)
+
+
+@app.get("/household/backups/{name}")
+def family_download(name:str):
+    if not (re.fullmatch(household.NAME,name) or re.fullmatch(household.PART,name)):
+        raise HTTPException(404)
+    path=household.root()/name
+    if path.is_symlink() or not path.is_file():
+        raise HTTPException(404)
+    return Response(path.read_bytes(),media_type="application/octet-stream",
+                    headers={"Cache-Control":"private, no-store"})
 
 
 def life_tick(restart=False,resident=None):

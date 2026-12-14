@@ -84,6 +84,12 @@ def daily():
     if local.hour<3:
         return
     key=os.environ["HOME_ARCHIVE_KEY"]
+    if os.getenv("HOME_FAMILY_BACKUP")=="1":
+        import household
+        try:
+            household.scheduled(local.date(),zone,key)
+        except Exception:
+            LOG.exception("家庭备份失败")
     cipher(key)
     with store.db() as q:
         residents=q("SELECT id FROM resident")

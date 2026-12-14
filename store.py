@@ -7,6 +7,7 @@ import relationship
 from retrieval import SCHEMA as LABEL_SCHEMA
 from home_memory import SCHEMA
 from formation import SCHEMA as FORMATION_SCHEMA
+import contextlib
 import os, sqlite3, time
 from contextlib import contextmanager
 
@@ -54,6 +55,14 @@ def db(*, sqlite_path=None):
             def query(sql,*args):
                 cur = conn.execute(sql.replace("?", "%s") if url else sql, args)
                 return [dict(row) for row in cur.fetchall()] if cur.description else []
+            def stream(sql):
+                # PostgreSQL needs a named cursor to avoid buffering the full result.
+                with contextlib.closing(conn.cursor(name="home_export") if url else conn.cursor()) as cur:
+                    cur.execute(sql)
+                    while rows:=cur.fetchmany(128):
+                        for row in rows:
+                            yield dict(row)
+            query.stream=stream
             yield query
     finally:
         conn.close()
