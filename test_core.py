@@ -11,7 +11,7 @@ class TestCore(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env=patch.dict(os.environ,dict(HOME_TOKEN="a"*40,HOME_DB=tmp.name+"/test.db",TEST_KEY="test",
+        env=patch.dict(os.environ,dict(HOME_ARCHIVE_KEY="",BACKUP_DIR=tmp.name+"/backups",HOME_TOKEN="a"*40,HOME_DB=tmp.name+"/test.db",TEST_KEY="test",
             PROVIDERS=json.dumps([dict(id=k,model="m",base="https://example.invalid",key_env="TEST_KEY",
             usd_in=1,usd_out=2) for k in ["main","backup","last"]])))
         env.start()

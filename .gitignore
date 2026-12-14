@@ -13,3 +13,6 @@ __pycache__/
 backups/
 private/
 AI-Home-*.zip
+
+*.aih
+*.damaged

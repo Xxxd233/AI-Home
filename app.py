@@ -1,3 +1,4 @@
+import snapshots
 import asyncio, logging, promises
 from typing import Literal
 import relationship as rel
@@ -38,17 +39,20 @@ async def lifespan(app):
     tick()
     stop=asyncio.Event()
     worker=asyncio.create_task(scheduler(stop))
+    backup=asyncio.create_task(snapshots.loop(stop)) if os.getenv("HOME_ARCHIVE_KEY") else None
     try:
         yield
     finally:
         stop.set()
         await worker
+        if backup:
+            await backup
 
 def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.3.6",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.3.7",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
 def lock(r):
@@ -341,3 +345,27 @@ def download_archive(r:str):
     return Response(payload,media_type="application/zip",headers={
         "Cache-Control":"private, no-store",
         "Content-Disposition":f'attachment; filename="AI-Home-{r}-{now()}.zip"'})
+
+
+@app.get("/residents/{r}/snapshots")
+def snapshot_list(r:str):
+    with db() as q:
+        get(q,r)
+    return [p.name for p in snapshots.versions(r)]
+
+
+@app.get("/residents/{r}/snapshots/{name}")
+def snapshot_download(r:str,name:str):
+    with db() as q:
+        get(q,r)
+    for path in snapshots.versions(r):
+        if path.name==name:
+            try:
+                data=path.read_bytes()
+            except FileNotFoundError:
+                break
+            if archive.digest(data)!=path.stem[9:]:
+                raise HTTPException(409,"备份已损坏")
+            return Response(data,media_type="application/octet-stream",headers={
+                "Cache-Control":"private, no-store","Content-Disposition":f'attachment; filename="{name}"'})
+    raise HTTPException(404)

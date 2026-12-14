@@ -1,0 +1,103 @@
+"""Encrypted daily versions, kept outside the application database."""
+import asyncio
+from datetime import datetime
+import logging
+import os
+from pathlib import Path
+import re
+import tempfile
+from zoneinfo import ZoneInfo
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import archive
+import store
+
+MAGIC=b"AIHOME1\n"
+LOG=logging.getLogger(__name__)
+
+
+def cipher(key):
+    if not re.fullmatch("[0-9a-fA-F]{64}",key):
+        raise ValueError("HOME_ARCHIVE_KEY 需要 64 位十六进制字符")
+    return AESGCM(bytes.fromhex(key))
+
+
+def unlock(data,key):
+    if not data.startswith(MAGIC):
+        raise ValueError("备份格式异常")
+    return cipher(key).decrypt(data[8:20],data[20:],MAGIC)
+
+
+def directory(r):
+    if not re.fullmatch("[a-z0-9_-]{1,40}",r):
+        raise ValueError("居民编号异常")
+    return Path(os.getenv("BACKUP_DIR") or "backups")/("resident-"+r)
+
+
+def versions(r):
+    folder=directory(r)
+    return sorted((p for p in folder.glob("*.aih") if not p.is_symlink() and
+                   re.fullmatch(r"[0-9]{8}-[a-f0-9]{64}\.aih",p.name)),reverse=True)
+
+
+def atomic_write(path,data):
+    path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        tmp=Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            if archive.digest(tmp.read_bytes())!=archive.digest(data):
+                raise IOError("写入校验失败")
+            os.replace(tmp,path)
+        finally:
+            f.close()
+            tmp.unlink(missing_ok=True)
+
+
+def capture(r,day,key):
+    existing=versions(r)
+    if existing and existing[0].name.startswith(day+"-"):
+        current=existing[0]
+        if archive.digest(current.read_bytes())==current.stem[9:]:
+            return
+    nonce=os.urandom(12)
+    raw=archive.export(r)
+    data=MAGIC+nonce+cipher(key).encrypt(nonce,raw,MAGIC)
+    if unlock(data,key)!=raw:
+        raise ValueError("加密自检失败")
+    path=directory(r)/f"{day}-{archive.digest(data)}.aih"
+    atomic_write(path,data)
+    for old in versions(r)[30:]:
+        if old!=path:
+            old.unlink()
+
+
+def daily():
+    zone=ZoneInfo(os.getenv("HOME_TIMEZONE","Asia/Shanghai"))
+    local=datetime.fromtimestamp(store.now()/1000,zone)
+    if local.hour<3:
+        return
+    key=os.environ["HOME_ARCHIVE_KEY"]
+    cipher(key)
+    with store.db() as q:
+        residents=q("SELECT id FROM resident")
+    for row in residents:
+        try:
+            capture(row["id"],local.strftime("%Y%m%d"),key)
+        except Exception:
+            LOG.exception("自动备份失败 %s",row["id"])
+
+
+async def loop(stop):
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(daily)
+        except Exception:
+            LOG.exception("自动备份检查失败")
+        try:
+            await asyncio.wait_for(stop.wait(),timeout=900)
+        except TimeoutError:
+            pass

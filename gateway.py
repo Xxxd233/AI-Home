@@ -27,6 +27,8 @@ def providers():
             for k in ("id", "key_env", "base", "model"):
                 if not isinstance(item[k], str) or not item[k].strip():
                     raise ValueError
+            if item["key_env"].upper() in ("HOME_ARCHIVE_KEY","HOME_TOKEN","DB_PASSWORD","DATABASE_URL"):
+                raise ValueError
             url = urlsplit(item["base"])
             if (not url.hostname or url.username is not None or url.query or url.fragment
                     or url.scheme not in ("https","http") or item["id"] in ids

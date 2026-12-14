@@ -6,7 +6,7 @@
 *{box-sizing:border-box}body{margin:0;background:#eff3eb;color:#203e34;font:16px/1.7 system-ui,sans-serif}
 main{max-width:31rem;background:white;margin:8vh auto;padding:clamp(22px,5vw,44px);border-radius:22px;box-shadow:0 12px 50px #2043310d}
 small{color:#577766;font-weight:650;letter-spacing:.08em}h1{margin:8px 0}p{color:#53645b}
-input,button{width:100%;font:inherit;padding:10px 13px;border-radius:10px;border:1px solid #b9cabf;margin:5px 0 16px}
+input,button,select{width:100%;font:inherit;padding:10px 13px;border-radius:10px;border:1px solid #b9cabf;margin:5px 0 16px}
 button{background:#265740;color:white;cursor:pointer;border:none}button:disabled{opacity:.6}output{display:block;color:#723c19}
 </style>
 <main><small>AI 小屋　/　数据管理</small><h1>导出记忆</h1>
@@ -14,29 +14,46 @@ button{background:#265740;color:white;cursor:pointer;border:none}button:disabled
 <form id="form" autocomplete="off" method="post">
 <label>居民编号<input id="resident" required pattern="[a-z0-9_\-]{1,40}" maxlength="40" placeholder="创建居民时使用的 ID"></label>
 <label>主人令牌<input id="key" type="password" autocomplete="off" required placeholder="HOME_TOKEN"></label>
-<p>文件未加密，包含私人对话和已撤回的历史版本。请只在自己的电脑上下载。</p>
-<button id="save">下载备份 ZIP</button><output id="msg" aria-live="polite"></output></form></main>
+<p>手动 ZIP 未加密，包含私人对话和已撤回的历史版本。请只在自己的电脑上下载。</p>
+<button id="save">下载当前明文 ZIP</button>
+<details><summary>自动备份 · 加密历史版本</summary>
+<p>需提前启用自动备份。查询后请重新输入主人令牌，解密需另存的备份密钥。</p>
+<button id="list">查询历史版本</button>
+<select aria-label="历史版本" id="versions" hidden></select>
+<button id="history" hidden>下载选中的加密版本</button></details><output id="msg" aria-live="polite"></output></form></main>
 <script>
 const el=id=>document.getElementById(id);
+const versions=el('versions');
+el('resident').oninput=()=>{versions.replaceChildren();versions.hidden=el('history').hidden=true};
 el('form').onsubmit=async e=>{
  e.preventDefault();
  const info=el('msg'),id=el('resident').value;
  if(!window.isSecureContext){info.textContent='请通过 HTTPS 或本机 localhost 打开。';return}
- el('save').disabled=true;
+ const action=e.submitter?.id||'save',name=versions.value;
+ const path=action==='save'?'/archive':action==='list'?'/snapshots':'/snapshots/'+encodeURIComponent(name);
+ for(const node of document.querySelectorAll('button,input,select'))node.disabled=true;
  info.textContent='正在整理备份…';
  try{
-  const response=await fetch('/residents/'+encodeURIComponent(id)+'/archive',{
+  const response=await fetch('/residents/'+encodeURIComponent(id)+path,{
    headers:{Authorization:'Bearer '+el('key').value.trim()},cache:'no-store',redirect:'error'});
   if(!response.ok){
    info.textContent=({401:'主人令牌不正确。',404:'找不到这位居民。',413:'备份超过 64 MiB，未下载。'})[response.status]||'导出失败，请检查服务。';
    return
   }
+  if(action==='list'){
+   const names=await response.json();
+   versions.replaceChildren();
+   for(const file of names)versions.add(new Option(file.slice(0,4)+'-'+file.slice(4,6)+'-'+file.slice(6,8)+' · '+file.slice(9,17),file));
+   versions.hidden=el('history').hidden=!names.length;
+   info.textContent=names.length?'已找到 '+names.length+' 个版本，请重新输入令牌后下载。':'暂无自动备份。';
+   return
+  }
   const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');
-  a.href=url;a.download='AI-Home-'+id+'-'+Date.now()+'.zip';
+  a.href=url;a.download=action==='history'?'AI-Home-'+id+'-'+name:'AI-Home-'+id+'-'+Date.now()+'.zip';
   document.body.append(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),60000);
   info.textContent='已请求下载，请在浏览器下载记录中确认。'
  }catch{info.textContent='连接失败，请检查服务和令牌。'}
- finally{el('key').value='';el('save').disabled=false}
+ finally{el('key').value='';for(const node of document.querySelectorAll('button,input,select'))node.disabled=false}
 };
 </script></html>
