@@ -97,6 +97,7 @@ class Integration(unittest.TestCase):
             with ZipFile(io.BytesIO(archive.export(self.f))) as src,ZipFile(legacy,"w") as dest:
                 meta=json.loads(src.read("manifest.json"))
                 meta["counts"].pop("life")
+                meta["counts"].pop("contact")
                 meta["version"]=1
                 dest.writestr("manifest.json",json.dumps(meta))
                 for name in ("memory.txt","restore.jsonl"):

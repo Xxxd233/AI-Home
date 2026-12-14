@@ -17,12 +17,13 @@ Interest=Literal["阅读","绘画","散步","听音乐","照料植物"]
 class Settings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     enabled: bool | None=None
+    autonomy: bool | None=None
     hunger: bool | None=None
     interests: list[Interest] | None=Field(default=None,min_length=1,max_length=5)
 
 
 def initial(stamp):
-    return dict(enabled=False,hunger=False,interests=["阅读","散步","绘画"],
+    return dict(enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
                 activity="空闲",remaining=0,paused=None,chatting=False,
                 cursor=0,last=stamp,gap_ms=0,history=[],autonomous_cost=0)
@@ -100,6 +101,8 @@ def advance(s,stamp,restart=False):
 
 
 def configure(s,changes,stamp):
+    if changes.autonomy is not None:
+        s["autonomy"]=changes.autonomy
     advance(s,stamp)
     if changes.enabled is not None and changes.enabled!=s["enabled"]:
         s.update(enabled=changes.enabled,last=stamp)
@@ -113,7 +116,7 @@ def configure(s,changes,stamp):
 
 
 @contextmanager
-def interrupt(db,r,clock):
+def interrupt(db,r,clock,outcome=None):
     stamp=clock()
     with db() as q:
         s=load(q,r,stamp)
@@ -132,7 +135,11 @@ def interrupt(db,r,clock):
     finally:
         end=clock()
         with db() as q:
-            s["last"]+=max(0,end-stamp)
             s["chatting"]=False
-            log(s,end,"对话结束，恢复进度")
+            if outcome and outcome[0] in ("pass","later"):
+                advance(s,end)
+                log(s,end,"暂缓交谈，继续活动")
+            else:
+                s["last"]+=max(0,end-stamp)
+                log(s,end,"对话结束，恢复进度")
             save(q,r,s)
