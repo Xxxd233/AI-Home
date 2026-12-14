@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime
 import json
 import interests
+import dreams
 import os
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -18,6 +19,9 @@ Interest=Literal["阅读","绘画","散步","听音乐","照料植物"]
 class Settings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     enabled: bool | None=None
+    auto_diary: bool | None=None
+    dreams: bool | None=None
+    viewed_minutes: int | None=Field(default=None,ge=0,le=1440,strict=True)
     explore: bool | None=None
     daily_minutes: int | None=Field(default=None,ge=0,le=1440,strict=True)
     autonomy: bool | None=None
@@ -26,7 +30,7 @@ class Settings(BaseModel):
 
 
 def initial(stamp):
-    return dict(**interests.defaults(),enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
+    return dict(**interests.defaults(),auto_diary=True,dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
                 activity="空闲",remaining=0,paused=None,chatting=False,
                 cursor=0,last=stamp,gap_ms=0,history=[],autonomous_cost=0)
@@ -42,6 +46,7 @@ def load(q,r,stamp):
 
 
 def save(q,r,s):
+    dreams.flush(q,r,s)
     q("""INSERT INTO life VALUES(?,?) ON CONFLICT(resident)
          DO UPDATE SET detail=excluded.detail""",r,json.dumps(s,ensure_ascii=False))
 
@@ -99,6 +104,7 @@ def advance(s,stamp,restart=False):
         else:
             choice,reason=interests.pick(s,t)
             s["remaining"]=10 if choice=="发呆" else 30
+        dreams.step(s,t,old,choice)
         if choice!=old:
             if choice in ("睡眠","进食","休息") and s["remaining"]:
                 s["paused"]=[old,s["remaining"]]
@@ -125,6 +131,15 @@ def configure(s,changes,stamp):
     if changes.autonomy is not None:
         s["autonomy"]=changes.autonomy
     advance(s,stamp)
+    if changes.auto_diary is not None:
+        s["auto_diary"]=changes.auto_diary
+    if changes.dreams is not None:
+        s["dreams"]=changes.dreams
+        if not changes.dreams:
+            s.pop("sleep_episode",None)
+            s.update(interactions=0,viewed_minutes=0)
+    if changes.viewed_minutes is not None and s["dreams"]:
+        s["viewed_minutes"]=changes.viewed_minutes
     if changes.daily_minutes is not None:
         s["daily_minutes"]=changes.daily_minutes
     if changes.explore is not None:
@@ -167,6 +182,8 @@ def interrupt(db,r,clock,outcome=None):
         end=clock()
         with db() as q:
             s["chatting"]=False
+            if outcome and s["dreams"]:
+                s["interactions"]=min(100,s["interactions"]+1)
             if outcome and outcome[0] in ("pass","later"):
                 advance(s,end)
                 log(s,end,"暂缓交谈，继续活动")

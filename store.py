@@ -1,3 +1,4 @@
+import dreams
 import contact
 import life
 import promises
@@ -60,6 +61,7 @@ def init(*, sqlite_path=None):
         q(promises.SCHEMA)
         q(life.SCHEMA)
         q(contact.SCHEMA)
+        q(dreams.SCHEMA)
         q("CREATE INDEX IF NOT EXISTS due_tasks ON promise(state,planned)")
         q("CREATE INDEX IF NOT EXISTS rel_day ON relationship_log(resident,day_key,fingerprint)")
         # Additive upgrade from 0.1. Keep prior usage records as legacy rows.

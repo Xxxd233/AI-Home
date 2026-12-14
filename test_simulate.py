@@ -20,7 +20,7 @@ class Simulation(unittest.TestCase):
                 self.assertEqual(os.environ["DATABASE_URL"],"invalid")
             self.assertEqual(sentinel.read_bytes(),b"unchanged")
             self.assertEqual(list(Path(root).iterdir()),[sentinel])
-        self.assertEqual(len(first["通过"]),15)
+        self.assertEqual(len(first["通过"]),16)
         self.assertEqual(first["摘要更新次数"],4)
 
     def test_year(self):

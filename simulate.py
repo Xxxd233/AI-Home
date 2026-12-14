@@ -149,12 +149,20 @@ def worker(days):
     life.configure(routine,life.Settings(enabled=True,hunger=True),start)
     minutes={}
     for minute in range(1,days*1440+1):
+        # Separate synthetic media/dialogue inputs, never actual device or chat data.
+        if minute%1440==600:
+            day_index=minute//1440
+            routine["interactions"]=(0,2,6,0,1,3,0)[day_index%7]
+            routine["viewed_minutes"]=(0,20,90,0,0,40,0)[day_index%7]
         life.advance(routine,start+minute*life.MINUTE)
         name=routine["activity"]
         minutes[name]=minutes.get(name,0)+1
     check({"睡眠","进食","阅读","散步"}<=minutes.keys() and routine["autonomous_cost"]==0,
           "逐分钟模拟生活，活动不调用模型")
-    return {"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
+    episodes=routine.get("_awakenings",[])
+    check(len(episodes)<=days and all(d["episode"]["minutes"]>=30 for _,d in episodes),
+          "短睡眠不生成梦境，醒来后按次统计")
+    return {"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 
 
@@ -176,5 +184,6 @@ if __name__=="__main__":
                 print("通过  "+line)
             for day,stage in report["关系阶段记录"]:
                 print(f"第 {day} 天  {stage}")
+            print("梦境数量",report["梦境数量"],"梦境日记数量",report["梦境日记数量"])
             print("活动分钟",report["活动分钟"])
             print("摘要更新次数",report["摘要更新次数"],"模拟模型请求",report["模拟模型请求"])

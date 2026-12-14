@@ -1,3 +1,4 @@
+import dreams
 import interests
 import contact
 import life
@@ -59,7 +60,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.4.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.4.3",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
 def lock(r):
@@ -475,3 +476,31 @@ def update_contact(r:str,source:str,action:Literal["ack","cancel"]):
         if rows[0]["state"]!=target:
             raise HTTPException(409)
         return rows[0]
+
+
+@app.get("/residents/{r}/dreams")
+def recollections(r:str,before:int|None=None):
+    with db() as q:
+        get(q,r)
+        rows=q("SELECT * FROM dream WHERE resident=? AND woke<? ORDER BY woke DESC LIMIT 30",
+               r,before if before is not None else 2**63-1)
+        stamp=now()
+        return [dreams.view(row,stamp) for row in rows]
+
+
+@app.post("/residents/{r}/dreams/{woke}/diary")
+def write_diary(r:str,woke:int):
+    with lock(r),db() as q:
+        result=dreams.write(q,r,woke,now())
+        if result is None:
+            raise HTTPException(404)
+        return result
+
+
+@app.get("/residents/{r}/dreams/{woke}/diary")
+def read_diary(r:str,woke:int):
+    with db() as q:
+        result=dreams.read(q,r,woke)
+        if result is None:
+            raise HTTPException(404)
+        return result
