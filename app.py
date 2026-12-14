@@ -1,4 +1,5 @@
 import uuid
+from formation import extract,record
 from retrieval import window
 import os, secrets, json, threading
 from contextlib import asynccontextmanager
@@ -21,7 +22,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.3.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.3.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
 def lock(r):
@@ -35,6 +36,7 @@ class Chat(BaseModel):
     request_id:str=Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
     text:str=Field(min_length=1,max_length=4096)
     allow_memory_tool:bool=False
+    auto_memory:bool=True
 
 def get(q,r):
     rows=q("SELECT * FROM resident WHERE id=?",r)
@@ -152,9 +154,28 @@ def chat(r:str,x:Chat):
         except Unavailable:
             raise HTTPException(503,"No available provider")
         with db() as q:
-            return q("INSERT INTO turn VALUES(?,?,?,?,?,?,?,?) RETURNING *",r,x.request_id,
+            turn=q("INSERT INTO turn VALUES(?,?,?,?,?,?,?,?) RETURNING *",r,x.request_id,
                 history[0]["ordinal"]+1 if history else 1,x.text,msg["content"],model,
                 json.dumps([[m["topic"],m["revision"],m["source"]] for m in refs],ensure_ascii=False),now())[0]
+
+            if x.auto_memory and os.getenv("AUTO_MEMORY","1")=="1":
+                proposal=extract(x.text,x.request_id)
+                if proposal:
+                    record(q,r,turn,proposal)
+            return turn
+
+
+@app.get("/residents/{r}/memory/formation/{source}")
+def formation_receipt(r:str,source:str):
+    with db() as q:
+        get(q,r)
+        rows=q("SELECT topic,revision,action,rule_name FROM formation WHERE resident=? AND source=?",r,source)
+        if rows:
+            return rows[0]
+        if not q("SELECT 1 FROM turn WHERE resident=? AND request_id=?",r,source):
+            raise HTTPException(404)
+        return {"action":"no_record"}
+
 
 @app.get("/routes")
 def routes():

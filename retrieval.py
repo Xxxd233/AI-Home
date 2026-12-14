@@ -1,5 +1,6 @@
 """Local Chinese memory retrieval. Query time is the source turn's timestamp."""
 import json
+import time as clock
 import os
 import re
 import unicodedata
@@ -144,6 +145,13 @@ def rank(row, query, tokens):
     return points+(row["importance"] or 0)*2-(5 if row["kind"]=="inference" else 0),reasons
 
 
+def fade(row, now_ms):
+    """Soft ranking adjustment only. Never change stored importance or eligibility."""
+    age_days=max(0,now_ms-row["event_ms"])/86400000
+    importance=row["importance"] or 0
+    return round((12-2*importance)*(1-2**(-age_days/(30+15*importance))))
+
+
 def search(q,r,text,*,bounds=None,person=None,related=False,limit=6,budget=2000):
     query = norm(text)
     bounds = bounds or window(query)
@@ -155,12 +163,18 @@ def search(q,r,text,*,bounds=None,person=None,related=False,limit=6,budget=2000)
         if not person:
             people.update(n for n in row["names"] if match(n,query))
     direct, extras = [],[]
+    now_ms=clock.time_ns()//1000000
     for row in rows:
         row["person_hit"] = bool(people & row["names"])
         row["person_only"] = query.strip(" ？！?。") in row["names"]
         if people and not row["person_hit"]:
             continue
         score,why = rank(row,query,tokens)
+        if score and bounds[0] is None and not bounds[2] and "主题" not in why:
+            penalty=fade(row,now_ms)
+            if penalty:
+                score=max(1,score-penalty)
+                why.append("时间降权")
         row["score"],row["reasons"] = score,why
         (direct if score else extras).append(row)
     def order(x):
