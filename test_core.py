@@ -19,6 +19,8 @@ class TestCore(unittest.TestCase):
         if os.getenv("TEST_DATABASE_URL"):
             os.environ["DATABASE_URL"]=os.environ["TEST_DATABASE_URL"]
         self.addCleanup(env.stop)
+        from gateway import circuit
+        circuit.state.clear()
         self.c=TestClient(app)
         self.c.__enter__()
         self.addCleanup(self.c.__exit__,None,None,None)
@@ -67,3 +69,51 @@ class TestCore(unittest.TestCase):
             self.chat("saved")
         with TestClient(app,headers=self.c.headers) as c:
             self.assertEqual(c.get(self.path+"/records/turn").json()[0]["answer"],"存档")
+
+    def test_trace_and_route_affinity(self):
+        call={"type":"function","id":"x","function":{"name":"recall","arguments":'{"topic":"书"}'}}
+        with patch("gateway.httpx.post",side_effect=[httpx.Response(502),ok(None,tool_calls=[call]),ok("好")]):
+            self.assertEqual(self.chat("x",tool=True).status_code,200)
+        trace=self.c.get(self.path+"/trace/x").json()
+        self.assertEqual(trace["final_model"],"backup/m")
+        self.assertEqual([(a["provider"],a["stage"]) for a in trace["attempts"]],
+            [("main","chat"),("backup","chat"),("backup","after_tool")])
+        self.assertEqual(trace["unpriced"],1)
+        self.assertEqual(self.c.get("/residents/"+self.d+"/trace/x").json()["attempts"],[])
+
+    def test_cooldown(self):
+        from gateway import circuit
+        with patch("gateway.httpx.post",side_effect=[httpx.ReadTimeout("late"),ok("b"),
+               httpx.Response(502),ok("b"),ok("b"),ok("m")]) as post:
+            for n in "123":
+                self.assertEqual(self.chat(n).json()["model"],"backup/m")
+            self.assertEqual(post.call_count,5)
+            self.assertEqual(self.c.get(self.path+"/trace/3").json()["attempts"][0]["status"],"cooldown")
+            self.assertNotIn("TEST_KEY",self.c.get("/routes").text)
+            self.assertGreater(circuit.remaining("main"),0)
+            with patch("gateway.time.monotonic",return_value=circuit.state["main"][1]+1):
+                self.assertEqual(self.chat("4").json()["model"],"main/m")
+            self.assertEqual(circuit.remaining("main"),0)
+
+    def test_bad_tool(self):
+        with patch("gateway.httpx.post",side_effect=[ok("x",tool_calls=[{}]),ok("fine")]):
+            self.assertEqual(self.chat("invalid",tool=True).json()["answer"],"fine")
+
+    def test_config(self):
+        from gateway import providers
+        for bad in ["{}","invalid",'[{}]',os.environ["PROVIDERS"].replace("backup","main")]:
+            with patch.dict(os.environ,PROVIDERS=bad),self.assertRaises(RuntimeError):
+                providers()
+
+    def test_legacy_sqlite(self):
+        import sqlite3
+        from store import init
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,HOME_DB=folder+"/old",DATABASE_URL=""):
+            con=sqlite3.connect(os.environ["HOME_DB"])
+            con.execute("CREATE TABLE attempt(resident TEXT,request_id TEXT,created BIGINT)")
+            con.execute("INSERT INTO attempt VALUES('fish','old',1)")
+            con.commit()
+            init()
+            init()
+            self.assertEqual(con.execute("SELECT resident,stage FROM attempt").fetchone(),("fish",None))
+            con.close()

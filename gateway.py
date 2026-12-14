@@ -1,47 +1,136 @@
-"""The same provider chain serves first and subsequent model calls."""
-import json, os, time
+"""Ordered OpenAI-compatible routes, shared by chat and tool continuation."""
+import json
+import math
+import os
+import threading
+import time
+import uuid
+from urllib.parse import urlsplit
+
 import httpx
+
 from store import db, now
+
 
 class Unavailable(Exception):
     pass
 
-def generate(resident, request_id, messages, tools=None):
-    for p in json.loads(os.getenv("PROVIDERS","[]")):
+
+def providers():
+    try:
+        items = json.loads(os.getenv("PROVIDERS", "[]"))
+        valid = isinstance(items, list) and len(items) <= 12
+        if not valid:
+            raise ValueError
+        ids = set()
+        for item in items:
+            for k in ("id", "key_env", "base", "model"):
+                if not isinstance(item[k], str) or not item[k].strip():
+                    raise ValueError
+            url = urlsplit(item["base"])
+            if (not url.hostname or url.username is not None or url.query or url.fragment
+                    or url.scheme not in ("https","http") or item["id"] in ids
+                    or (url.scheme == "http" and url.hostname not in ("localhost","127.0.0.1","::1"))):
+                raise ValueError
+            ids.add(item["id"])
+            for k in ("usd_in", "usd_out", "timeout_s"):
+                if k in item:
+                    v = item[k]
+                    if type(v) not in (float,int) or not math.isfinite(v) or v < 0:
+                        raise ValueError
+            if not 1 <= item.setdefault("timeout_s", 35) <= 180:
+                raise ValueError
+        return items
+    except (ValueError, TypeError, KeyError, OverflowError):
+        raise RuntimeError("PROVIDERS 配置无效，请检查线路 ID、地址、模型、密钥变量名和数字范围") from None
+
+
+class Circuit:
+    """Skip a failing route for 60 seconds after two consecutive transient failures."""
+    def __init__(self):
+        self.state = {}
+        self.lock = threading.Lock()
+
+    def remaining(self, name):
+        with self.lock:
+            return max(0, math.ceil(self.state.get(name,(0,0))[1] - time.monotonic()))
+
+    def record(self, name, transient):
+        with self.lock:
+            if not transient:
+                self.state.pop(name,None)
+                return
+            n = self.state.get(name,(0,0))[0]+1
+            self.state[name] = (n, time.monotonic()+60 if n >= 2 else 0)
+
+
+circuit = Circuit()
+
+
+def valid_call(calls):
+    if not isinstance(calls,list) or len(calls)!=1:
+        return False
+    c = calls[0]
+    fn = c["function"]
+    topic = json.loads(fn["arguments"])["topic"]
+    return (c.get("type")=="function" and isinstance(c.get("id"),str) and bool(c["id"])
+            and fn["name"]=="recall" and isinstance(topic,str) and 0<len(topic.strip())<=80
+            and len(topic)<=80)
+
+
+def generate(resident, request_id, messages, tools=None, *, run_id=None, preferred=None):
+    run_id = run_id or uuid.uuid4().hex
+    stage = "after_tool" if messages[-1]["role"]=="tool" else "chat"
+    routes = sorted(providers(),key=lambda p:p["id"]!=preferred)
+    for seq,p in enumerate(routes,1):
         start = time.monotonic()
         status, pin, pout, cost = "unconfigured", None, None, None
+        transient = False
         try:
             key = os.getenv(p["key_env"])
             if not key:
+                continue
+            if circuit.remaining(p["id"]):
+                status = "cooldown"
                 continue
             body = dict(model=p["model"], messages=messages,stream=False)
             if tools:
                 body["tools"] = tools
             response = httpx.post(p["base"].rstrip("/")+"/chat/completions",
-                headers={"Authorization":"Bearer "+key}, json=body,timeout=35)
+                headers={"Authorization":"Bearer "+key}, json=body,
+                timeout=httpx.Timeout(p["timeout_s"],connect=min(5,p["timeout_s"])))
             status = str(response.status_code)
             if response.status_code != 200:
+                transient = response.status_code in (408,429) or response.status_code>=500
                 continue
             status="invalid_response"
             data=response.json()
             u=data.get("usage") or {}
             pin,pout=u.get("prompt_tokens"),u.get("completion_tokens")
-            if type(pin)!=int or type(pout)!=int:
+            if type(pin)!=int or type(pout)!=int or not (0<=pin<2**31 and 0<=pout<2**31):
                 pin=pout=None
             elif "usd_in" in p and "usd_out" in p:
                 cost=(pin*p["usd_in"]+pout*p["usd_out"])/1e6
             msg=data["choices"][0]["message"]
-            if not isinstance(msg.get("content"),str) or not msg["content"].strip():
-                if not (tools and msg.get("tool_calls")):
+            if msg.get("tool_calls"):
+                if not tools or not valid_call(msg["tool_calls"]):
                     continue
+            elif not isinstance(msg.get("content"),str) or not msg["content"].strip():
+                continue
             status="ok"
-            return msg,p["id"]+"/"+p["model"]
+            return msg,p["id"]+"/"+p["model"],p["id"]
         except httpx.HTTPError as exc:
             status=type(exc).__name__
+            transient=True
         except (ValueError,KeyError,TypeError,IndexError,AttributeError):
             status="invalid_response"
         finally:
+            if status not in ("unconfigured","cooldown"):
+                circuit.record(p["id"],transient)
             with db() as q:
-                q("INSERT INTO attempt VALUES(?,?,?,?,?,?,?,?,?,?)",resident,request_id,
-                  p["id"],p["model"],status,int(1000*(time.monotonic()-start)),pin,pout,cost,now())
+                q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,
+                  input_tokens,output_tokens,estimated_usd,created,run_id,stage,seq)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",resident,request_id,
+                  p["id"],p["model"],status,int(1000*(time.monotonic()-start)),pin,pout,cost,
+                  now(),run_id,stage,seq)
     raise Unavailable

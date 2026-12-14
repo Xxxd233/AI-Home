@@ -46,6 +46,16 @@ def init():
         for sql in DDL.split(";"):
             if sql.strip():
                 q(sql)
+        # Additive upgrade from 0.1. Keep prior usage records as legacy rows.
+        if os.getenv("DATABASE_URL"):
+            columns={x["column_name"] for x in q(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='attempt'")}
+        else:
+            columns={x["name"] for x in q("PRAGMA table_info(attempt)")}
+        for k,t in (("run_id","TEXT"),("stage","TEXT"),("seq","INTEGER")):
+            if k not in columns:
+                q(f"ALTER TABLE attempt ADD COLUMN {k} {t}")
+        q("CREATE INDEX IF NOT EXISTS attempt_history ON attempt(resident,request_id,created)")
 
 def recall(q,r,text):
     rows = q("""SELECT m.topic,m.fact,m.source,m.revision FROM memory m JOIN

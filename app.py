@@ -1,14 +1,16 @@
+import uuid
 import os, secrets, json, threading
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Header
 from pydantic import BaseModel, Field
 from store import db,init,recall,now
-from gateway import generate,Unavailable
+from gateway import generate,Unavailable,providers,circuit
 
 @asynccontextmanager
 async def lifespan(app):
     if len(os.getenv("HOME_TOKEN","")) < 32:
         raise RuntimeError("Set HOME_TOKEN (32+ characters)")
+    providers()
     init()
     yield
 
@@ -16,7 +18,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.2.0",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
 def lock(r):
@@ -93,8 +95,9 @@ def chat(r:str,x:Chat):
             messages.extend([dict(role="user",content=t["question"]),dict(role="assistant",content=t["answer"])])
         messages.append(dict(role="user",content=json.dumps({"记忆":notes,"消息":x.text},ensure_ascii=False)))
         refs=list(notes)
+        run_id=uuid.uuid4().hex
         try:
-            msg,model=generate(r,x.request_id,messages,[TOOL] if x.allow_memory_tool else None)
+            msg,model,preferred=generate(r,x.request_id,messages,[TOOL] if x.allow_memory_tool else None,run_id=run_id)
             calls=msg.get("tool_calls")
             if calls:
                 if not x.allow_memory_tool or len(calls)!=1:
@@ -112,10 +115,28 @@ def chat(r:str,x:Chat):
                 refs.extend(results)
                 messages.extend([dict(role="assistant",content=msg.get("content"),tool_calls=calls),
                     dict(role="tool",tool_call_id=call["id"],content=json.dumps(results,ensure_ascii=False))])
-                msg,model=generate(r,x.request_id,messages)
+                msg,model,_=generate(r,x.request_id,messages,run_id=run_id,preferred=preferred)
         except Unavailable:
             raise HTTPException(503,"No available provider")
         with db() as q:
             return q("INSERT INTO turn VALUES(?,?,?,?,?,?,?,?) RETURNING *",r,x.request_id,
                 history[0]["ordinal"]+1 if history else 1,x.text,msg["content"],model,
                 json.dumps([[m["topic"],m["revision"],m["source"]] for m in refs],ensure_ascii=False),now())[0]
+
+@app.get("/routes")
+def routes():
+    return [dict(provider=p["id"],model=p["model"],configured=bool(os.getenv(p["key_env"])),
+                 timeout_s=p["timeout_s"],cooldown_s=circuit.remaining(p["id"])) for p in providers()]
+
+@app.get("/residents/{r}/trace/{request_id}")
+def trace(r:str, request_id:str):
+    with db() as q:
+        get(q,r)
+        rows=q("""SELECT * FROM attempt WHERE resident=? AND request_id=?
+          ORDER BY created,run_id,CASE WHEN stage='chat' THEN 0 ELSE 1 END,seq""",r,request_id)
+        turns=q("SELECT model FROM turn WHERE resident=? AND request_id=?",r,request_id)
+    actual=[a for a in rows if a["status"] not in ("cooldown","unconfigured")]
+    return {"final_model":turns[0]["model"] if turns else None,
+            "attempts":rows,"provider_ms":sum(a["ms"] for a in actual),
+            "known_usd":sum(a["estimated_usd"] or 0 for a in actual),
+            "unpriced":sum(a["estimated_usd"] is None for a in actual)}

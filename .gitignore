@@ -1,0 +1,14 @@
+.env
+*.sqlite*
+__pycache__/
+.venv/
+.git/
+
+.env.*
+!.env.example
+*.db*
+*.pem
+*.key
+*.log
+backups/
+private/
