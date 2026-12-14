@@ -35,7 +35,7 @@ class TestCore(unittest.TestCase):
     def test_failover(self):
         call={"type":"function","id":"a","function":{"name":"recall","arguments":'{"topic":"饮料"}'}}
         with patch("gateway.httpx.post",side_effect=[ok(None,tool_calls=[call]),httpx.Response(502),
-                   httpx.Response(502),ok("收到")]) as post,patch("app.recall",wraps=__import__('store').recall) as look:
+                   httpx.Response(502),ok("收到")]) as post,patch("app.recall",wraps=__import__('home_memory').recall) as look:
             self.assertEqual(self.chat("q",tool=True).json()["model"],"last/m")
             self.assertEqual(look.call_count,2)
             self.assertEqual(post.call_args_list[1].kwargs["json"],post.call_args_list[3].kwargs["json"])
@@ -117,3 +117,46 @@ class TestCore(unittest.TestCase):
             init()
             self.assertEqual(con.execute("SELECT resident,stage FROM attempt").fetchone(),("fish",None))
             con.close()
+
+    def test_source_and_timeline(self):
+        with patch("gateway.httpx.post",return_value=ok("听说了")):
+            self.chat("one","今天山上下雪")
+            self.chat("two")
+        def note(**changes):
+            body=dict(topic="天气",fact="我听说山上下雪",source="one",kind="reported",excerpt="山上下雪")
+            return self.c.post(self.path+"/memory",json=body|changes)
+        for changes in [dict(excerpt="听说了"),dict(fact="他去过那里"),dict(kind="spoken")]:
+            self.assertEqual(note(**changes).status_code,422)
+        self.assertEqual(note().json()["revision"],1)
+        self.assertEqual(note(kind="spoken",speaker="assistant",excerpt="听说了",fact="我说我听说了").json()["revision"],2)
+        endpoint="/memory/source?topic=天气&revision=1"
+        self.assertEqual(self.c.get(self.path+endpoint).json()["excerpt"],"山上下雪")
+        self.assertEqual(self.c.get("/residents/"+self.d+endpoint).status_code,404)
+        self.assertEqual([x["request_id"] for x in self.c.get(self.path+"/timeline?before=2").json()],["one"])
+
+    def test_memory_filters(self):
+        from home_memory import recall
+        from store import db
+        with patch("gateway.httpx.post",return_value=ok("收到")):
+            self.chat("same","我梦见下雪")
+            other=self.c.post("/residents/"+self.d+"/chat",json=dict(request_id="same",text="晴天"))
+            self.assertEqual(other.status_code,200)
+        body=dict(topic="天气",fact="我猜会下雪",source="same",kind="inference",excerpt="下雪")
+        self.assertEqual(self.c.post("/residents/"+self.d+"/memory",json=body).status_code,422)
+        for kind in ("inference","dream"):
+            self.assertEqual(self.c.post(self.path+"/memory",json=body|dict(kind=kind)).status_code,200)
+            with db() as q:
+                hits=recall(q,self.f,"天气")
+            self.assertEqual([x["kind"] for x in hits],["inference"])
+        self.assertEqual(self.c.post(self.path+"/memory",json=dict(topic="天气",fact="",source="same")).status_code,200)
+        with db() as q:
+            self.assertEqual(recall(q,self.f,"天气"),[])
+
+    def test_dream_never_becomes_fact(self):
+        with patch("gateway.httpx.post",return_value=ok("好")) as post:
+            self.chat("s","昨晚做了梦")
+            data=dict(topic="房间",fact="我梦见屋里有鲸鱼",source="s",kind="dream",excerpt="做了梦")
+            self.assertEqual(self.c.post(self.path+"/memory",json=data).status_code,200)
+            self.chat("t","房间")
+            self.assertNotIn("鲸鱼",str(post.call_args.kwargs))
+            self.assertEqual(self.c.get(self.path+"/memory/source?topic=房间&revision=1").json()["kind"],"dream")

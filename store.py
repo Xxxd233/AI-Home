@@ -1,4 +1,5 @@
 """Single owner, separate resident histories. SQL shared by Postgres and SQLite."""
+from home_memory import SCHEMA
 import os, sqlite3, time
 from contextlib import contextmanager
 
@@ -46,6 +47,7 @@ def init():
         for sql in DDL.split(";"):
             if sql.strip():
                 q(sql)
+        q(SCHEMA)
         # Additive upgrade from 0.1. Keep prior usage records as legacy rows.
         if os.getenv("DATABASE_URL"):
             columns={x["column_name"] for x in q(
@@ -56,9 +58,3 @@ def init():
             if k not in columns:
                 q(f"ALTER TABLE attempt ADD COLUMN {k} {t}")
         q("CREATE INDEX IF NOT EXISTS attempt_history ON attempt(resident,request_id,created)")
-
-def recall(q,r,text):
-    rows = q("""SELECT m.topic,m.fact,m.source,m.revision FROM memory m JOIN
-      (SELECT topic,MAX(revision) rev FROM memory WHERE resident=? GROUP BY topic) x
-      ON m.topic=x.topic AND m.revision=x.rev WHERE m.resident=? ORDER BY created DESC, m.topic""",r,r)
-    return [m for m in rows if m["fact"] and m["topic"].casefold() in text.casefold()][:6]
