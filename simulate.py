@@ -41,6 +41,7 @@ def worker(days):
     from types import SimpleNamespace
     import httpx
     import app
+    import life
     import gateway
     import retrieval
     import store
@@ -143,7 +144,17 @@ def worker(days):
     check(recall(a,"第一次最喜欢的饮料")[0]["source"]=="tea" and
           recall(a,"最喜欢的饮料")[0]["source"]=="change","旧版本仍可追溯")
     check(not app.list_reminders(a) and len(app.list_reminders(a,"read"))==1,"已确认提醒不重发")
-    return {"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
+    # Advance the same minute-scale engine separately from the sparse chat fixtures.
+    routine=life.initial(start)
+    life.configure(routine,life.Settings(enabled=True,hunger=True),start)
+    minutes={}
+    for minute in range(1,days*1440+1):
+        life.advance(routine,start+minute*life.MINUTE)
+        name=routine["activity"]
+        minutes[name]=minutes.get(name,0)+1
+    check({"睡眠","进食","阅读","散步"}<=minutes.keys() and routine["autonomous_cost"]==0,
+          "逐分钟模拟生活，活动不调用模型")
+    return {"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 
 
@@ -165,4 +176,5 @@ if __name__=="__main__":
                 print("通过  "+line)
             for day,stage in report["关系阶段记录"]:
                 print(f"第 {day} 天  {stage}")
+            print("活动分钟",report["活动分钟"])
             print("摘要更新次数",report["摘要更新次数"],"模拟模型请求",report["模拟模型请求"])

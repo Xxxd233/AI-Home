@@ -1,3 +1,4 @@
+import life
 import promises
 import relationship
 """Single owner, separate resident histories. SQL shared by Postgres and SQLite."""
@@ -56,6 +57,7 @@ def init(*, sqlite_path=None):
         q(FORMATION_SCHEMA)
         q(relationship.SCHEMA)
         q(promises.SCHEMA)
+        q(life.SCHEMA)
         q("CREATE INDEX IF NOT EXISTS due_tasks ON promise(state,planned)")
         q("CREATE INDEX IF NOT EXISTS rel_day ON relationship_log(resident,day_key,fingerprint)")
         # Additive upgrade from 0.1. Keep prior usage records as legacy rows.
