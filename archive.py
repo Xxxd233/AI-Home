@@ -14,7 +14,7 @@ import store
 TABLES = dict(resident="id", turn="ordinal", memory="topic,revision",
               memory_evidence="topic,revision", memory_labels="topic,revision",
               formation="source", relationship_log="ordinal", promise="created,id",
-              attempt="created,request_id,seq", life="resident", contact="source", dream="woke", reflection="source")
+              attempt="created,request_id,seq", life="resident", contact="source", dream="woke", reflection="source", shared_scene="created,event_id")
 LIMIT = 64*1024*1024
 
 
@@ -41,6 +41,8 @@ def readable(table, row):
         new=detail["after"]
         if new["version"]!=detail["before"]["version"]:
             return f"\n【关系摘要】{row['source']}\n{new['summary']}"
+    if table=="shared_scene":
+        return f"\n【共同经历】{row['room']} · {row['recollection']}"
     if table=="promise":
         return f"\n【约定】{row['state']} · {row['body']}"
     return ""
@@ -74,7 +76,7 @@ def export(r):
             if not counts["resident"]:
                 raise KeyError(r)
     files={"memory.txt":txt.getvalue(),"restore.jsonl":data.getvalue()}
-    meta=dict(version=5,resident=r,counts=counts,created=store.now(),
+    meta=dict(version=6,resident=r,counts=counts,created=store.now(),
               sha256={k:digest(v) for k,v in files.items()})
     buf=io.BytesIO()
     with ZipFile(buf,"w",ZIP_DEFLATED) as z:
@@ -91,7 +93,7 @@ def restore(source,target):
             raise ValueError("文件清单或体积异常")
         meta=json.loads(z.read("manifest.json"))
         r=meta["resident"]
-        if meta["version"] not in (1,2,3,4,5) or not re.fullmatch("[a-z0-9_-]{1,40}",r):
+        if meta["version"] not in (1,2,3,4,5,6) or not re.fullmatch("[a-z0-9_-]{1,40}",r):
             raise ValueError("备份版本或居民编号异常")
         raw=z.read("restore.jsonl")
         if meta["sha256"]!={"memory.txt":digest(z.read("memory.txt")),"restore.jsonl":digest(raw)}:
@@ -103,6 +105,8 @@ def restore(source,target):
     try:
         store.init(sqlite_path=target)
         counts=dict.fromkeys(TABLES,0)
+        if meta["version"]<6:
+            meta["counts"].setdefault("shared_scene",0)
         if meta["version"]<5:
             meta["counts"].setdefault("reflection",0)
         if meta["version"]<4:
