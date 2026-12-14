@@ -1,3 +1,4 @@
+import relationship
 """Single owner, separate resident histories. SQL shared by Postgres and SQLite."""
 from retrieval import SCHEMA as LABEL_SCHEMA
 from home_memory import SCHEMA
@@ -52,6 +53,8 @@ def init():
         q(SCHEMA)
         q(LABEL_SCHEMA)
         q(FORMATION_SCHEMA)
+        q(relationship.SCHEMA)
+        q("CREATE INDEX IF NOT EXISTS rel_day ON relationship_log(resident,day_key,fingerprint)")
         # Additive upgrade from 0.1. Keep prior usage records as legacy rows.
         if os.getenv("DATABASE_URL"):
             columns={x["column_name"] for x in q(
