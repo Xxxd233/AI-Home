@@ -1,4 +1,5 @@
 """Single owner, separate resident histories. SQL shared by Postgres and SQLite."""
+from retrieval import SCHEMA as LABEL_SCHEMA
 from home_memory import SCHEMA
 import os, sqlite3, time
 from contextlib import contextmanager
@@ -48,6 +49,7 @@ def init():
             if sql.strip():
                 q(sql)
         q(SCHEMA)
+        q(LABEL_SCHEMA)
         # Additive upgrade from 0.1. Keep prior usage records as legacy rows.
         if os.getenv("DATABASE_URL"):
             columns={x["column_name"] for x in q(

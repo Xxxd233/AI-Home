@@ -1,5 +1,9 @@
 """Evidence for explicitly recorded memories. Never infer inner states from replies."""
-from typing import Literal
+import json
+from typing import Literal, Annotated
+from retrieval import search
+from pydantic import StringConstraints
+Label = Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=48)]
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SCHEMA = """
@@ -18,6 +22,11 @@ class Note(BaseModel):
     kind: Literal["reported","spoken","inference","dream"] | None = None
     speaker: Literal["user","assistant"] = "user"
     excerpt: str = Field(default="", max_length=512)
+
+    people: list[Label] = Field(default_factory=list, max_length=12)
+    aliases: list[Label] = Field(default_factory=list, max_length=12)
+    event_key: str = Field(default="", max_length=80)
+    importance: int = Field(default=0,ge=0,le=5)
 
     @model_validator(mode="after")
     def validate_evidence(self):
@@ -48,6 +57,10 @@ def save_note(q, resident, note, timestamp):
     if note.kind:
         q("INSERT INTO memory_evidence VALUES(?,?,?,?,?,?)",
           resident,note.topic,revision["revision"],note.kind,note.speaker,note.excerpt)
+    if note.people or note.aliases or note.event_key or note.importance:
+        q("INSERT INTO memory_labels VALUES(?,?,?,?,?,?,?)",resident,note.topic,
+          revision["revision"],json.dumps(note.people),json.dumps(note.aliases),
+          note.event_key,note.importance)
     return revision
 
 
@@ -67,19 +80,5 @@ def provenance(q, resident, topic, revision):
     return row
 
 
-def recall(q, r, text):
-    # Select the newest version before filtering, so retired facts never resurface.
-    rows = q("""SELECT m.topic,m.fact,m.source,m.revision,
-                       COALESCE(e.kind,'legacy') AS kind
-        FROM memory m JOIN
-        (SELECT v.topic,MAX(v.revision) rev FROM memory v
-         LEFT JOIN memory_evidence d ON d.resident=v.resident AND d.topic=v.topic
-           AND d.revision=v.revision
-         WHERE v.resident=? AND COALESCE(d.kind,'legacy')<>'dream' GROUP BY v.topic) x
-        ON m.topic=x.topic AND m.revision=x.rev
-        LEFT JOIN memory_evidence e ON e.resident=m.resident AND e.topic=m.topic
-          AND e.revision=m.revision
-        WHERE m.resident=? AND m.fact<>'' AND COALESCE(e.kind,'legacy')<>'dream'
-        ORDER BY m.created DESC,m.topic""",r,r)
-    folded = text.casefold()
-    return [m for m in rows if m["topic"].casefold() in folded][:6]
+def recall(q,r,text,**options):
+    return search(q,r,text,**options)
