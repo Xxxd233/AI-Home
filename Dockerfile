@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY contact.py life.py snapshots.py archive.py backup.html promises.py relationship.py formation.py app.py gateway.py home_memory.py retrieval.py store.py ./
+COPY interests.py contact.py life.py snapshots.py archive.py backup.html promises.py relationship.py formation.py app.py gateway.py home_memory.py retrieval.py store.py ./
 RUN mkdir -p /app/backups && chown 10001 /app/backups
 USER 10001
 CMD ["python","-m","uvicorn","app:app","--host","0.0.0.0","--port","8080","--workers","1"]

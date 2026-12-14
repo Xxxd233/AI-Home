@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime
 import json
+import interests
 import os
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -17,13 +18,15 @@ Interest=Literal["阅读","绘画","散步","听音乐","照料植物"]
 class Settings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     enabled: bool | None=None
+    explore: bool | None=None
+    daily_minutes: int | None=Field(default=None,ge=0,le=1440,strict=True)
     autonomy: bool | None=None
     hunger: bool | None=None
     interests: list[Interest] | None=Field(default=None,min_length=1,max_length=5)
 
 
 def initial(stamp):
-    return dict(enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
+    return dict(**interests.defaults(),enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
                 activity="空闲",remaining=0,paused=None,chatting=False,
                 cursor=0,last=stamp,gap_ms=0,history=[],autonomous_cost=0)
@@ -31,7 +34,11 @@ def initial(stamp):
 
 def load(q,r,stamp):
     rows=q("SELECT detail FROM life WHERE resident=?",r)
-    return json.loads(rows[0]["detail"]) if rows else initial(stamp)
+    state=initial(stamp)
+    if rows:
+        state.update(json.loads(rows[0]["detail"]))
+    state["seed"]=r
+    return state
 
 
 def save(q,r,s):
@@ -65,7 +72,10 @@ def advance(s,stamp,restart=False):
     for _ in range(elapsed//MINUTE):
         s["last"]+=MINUTE
         t=s["last"]
-        hour=local(t).hour
+        current=local(t)
+        interests.day_start(s,current.date().isoformat())
+        hour=current.hour
+        reason="自主安排"
         night=hour>=23 or hour<7
         old=s["activity"]
         if night or s["energy"]<=10 or s["sleepiness"]>=95 or (old=="睡眠" and (s["energy"]<35 or s["sleepiness"]>25)):
@@ -74,25 +84,36 @@ def advance(s,stamp,restart=False):
             choice="进食"
         elif s["load"]>=75 or (old=="休息" and s["load"]>25):
             choice="休息"
+        elif s["spent_minutes"]>=s["daily_minutes"]:
+            choice="空闲"
+            reason="今日活动额度用完"
+            if old in interests.OPTIONS and s["remaining"]:
+                s["paused"]=[old,s["remaining"]]
+            s["remaining"]=0
         elif s["remaining"]:
             choice=old
         elif s["paused"]:
+            reason="恢复上次进度"
             choice,s["remaining"]=s["paused"]
             s["paused"]=None
         else:
-            choices=s["interests"]+["发呆"]
-            choice=choices[s["cursor"]%len(choices)]
-            s["cursor"]+=1
+            choice,reason=interests.pick(s,t)
             s["remaining"]=10 if choice=="发呆" else 30
         if choice!=old:
             if choice in ("睡眠","进食","休息") and s["remaining"]:
                 s["paused"]=[old,s["remaining"]]
                 s["remaining"]=0
             s["activity"]=choice
-            log(s,t,"作息调整" if choice in ("睡眠","进食","休息") else "自主安排")
+            log(s,t,"作息调整" if choice in ("睡眠","进食","休息") else reason)
         if s["remaining"]:
             s["remaining"]-=1
-        resting=choice in ("睡眠","休息","发呆")
+        if choice in interests.OPTIONS:
+            s["spent_minutes"]+=1
+            bored=s["remaining"]==15 and (s["recent"].count(choice)>=3 or s["load"]>=65)
+            if not s["remaining"] or bored:
+                interests.finish(s,t,choice,bored)
+                s["remaining"]=0
+        resting=choice in ("睡眠","休息","发呆","空闲")
         adjust(s,"energy",.21 if choice=="睡眠" else .04 if resting else -.12)
         adjust(s,"load",-2 if resting else .45)
         adjust(s,"sleepiness",-.28 if choice=="睡眠" else .095)
@@ -104,6 +125,10 @@ def configure(s,changes,stamp):
     if changes.autonomy is not None:
         s["autonomy"]=changes.autonomy
     advance(s,stamp)
+    if changes.daily_minutes is not None:
+        s["daily_minutes"]=changes.daily_minutes
+    if changes.explore is not None:
+        s["explore"]=changes.explore
     if changes.enabled is not None and changes.enabled!=s["enabled"]:
         s.update(enabled=changes.enabled,last=stamp)
         log(s,stamp,"启用" if changes.enabled else "暂停")
@@ -113,6 +138,11 @@ def configure(s,changes,stamp):
             s["appetite"]=0
     if changes.interests:
         s["interests"]=list(dict.fromkeys(changes.interests))
+    if not s["explore"]:
+        if s["paused"] and s["paused"][0] not in s["interests"]:
+            s["paused"]=None
+        if s["activity"] in interests.OPTIONS and s["activity"] not in s["interests"]:
+            s.update(activity="空闲",remaining=0)
 
 
 @contextmanager
@@ -121,6 +151,7 @@ def interrupt(db,r,clock,outcome=None):
     with db() as q:
         s=load(q,r,stamp)
         if s["enabled"]:
+            s["cues"]=interests.evidence(q,r)
             advance(s,stamp)
             s["chatting"]=True
             log(s,stamp,"对话打断")

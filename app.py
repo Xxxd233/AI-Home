@@ -1,3 +1,4 @@
+import interests
 import contact
 import life
 from contextlib import ExitStack
@@ -58,7 +59,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.4.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.4.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
 def lock(r):
@@ -410,6 +411,7 @@ def life_tick(restart=False,resident=None):
                 stamp=now()
                 state=life.load(q,r,stamp)
                 if state["enabled"]:
+                    state["cues"]=interests.evidence(q,r)
                     life.advance(state,stamp,restart)
                     contact.deliver(q,r,state,stamp)
                     life.save(q,r,state)
