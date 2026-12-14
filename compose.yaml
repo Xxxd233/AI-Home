@@ -1,0 +1,25 @@
+name: home-core-dev
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      POSTGRES_USER: home
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD","pg_isready","-U","home"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  core:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://home:${DB_PASSWORD}@db:5432/home
+    ports: ["127.0.0.1:18081:8080"]
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  data:
