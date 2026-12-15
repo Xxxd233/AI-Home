@@ -768,7 +768,7 @@ def life_config(r:str,changes:life.Settings):
                 reflection.stop(q,r)
             elif not state["auto_reflect"] or not state["autonomy"]:
                 q("""UPDATE reflection SET status='interrupted' WHERE resident=? AND status='running'
-                     AND run_id LIKE 'auto-%'""",r)
+                     AND run_id LIKE ?""",r,"auto-%")
             life.save(q,r,state)
         if invalidate:
             rooms.end_visit("settings",who=r)
