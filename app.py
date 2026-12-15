@@ -1,4 +1,5 @@
 import budget
+import gateway
 import spending
 import initiative
 import homecoming
@@ -79,7 +80,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.6.5",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.6.6",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -213,8 +214,11 @@ def chat(r:str,x:Chat):
                 if saved!=(x.relationship_event.model_dump() if x.relationship_event else None):
                     raise HTTPException(409,"Event changed on retry")
                 return with_reminder(q,r,old[0])
-            if q("SELECT 1 FROM attempt WHERE resident=? AND request_id=? AND status='pending'",r,x.request_id):
-                raise HTTPException(409,"上次调用结果待核对，已阻止重复请求")
+            # A paid first response can outlive a failed continuation or turn commit.
+            if q("""SELECT 1 FROM attempt WHERE resident=? AND request_id=? AND
+                    (status IN ('pending','interrupted') OR
+                     (status='ok' AND stage IN ('chat','after_tool'))) LIMIT 1""",r,x.request_id):
+                raise HTTPException(409,"已有成功或待核对的调用，可能已计费。请查看调用记录，已阻止重复请求")
             event=x.relationship_event
             state=rel.latest(q,r)
             if event:
@@ -274,6 +278,7 @@ def chat(r:str,x:Chat):
         messages.append(dict(role="user",content=json.dumps({"记忆":notes,"消息":x.text},ensure_ascii=False)))
         refs=list(notes)
         run_id=uuid.uuid4().hex
+        calls=None
         try:
             msg,model,preferred=generate(r,x.request_id,messages,[TOOL] if x.allow_memory_tool else None,run_id=run_id)
             calls=msg.get("tool_calls")
@@ -298,7 +303,10 @@ def chat(r:str,x:Chat):
             logging.exception("模型调用记账待核对")
             raise HTTPException(409,"调用结果待核对，请先检查调用记录，避免重复计费") from None
         except BudgetBlocked as exc:
-            raise HTTPException(409,"全屋预算限制。"+spending.REASONS[str(exc)]) from None
+            detail="全屋预算限制。"+spending.REASONS[str(exc)]
+            if calls:
+                detail+="首轮已完成，可能已计费。工具续答未完成，请核对调用记录。"
+            raise HTTPException(409,detail) from None
         except Unavailable:
             raise HTTPException(503,"No available provider")
         choice=contact.parse(msg["content"],allowed) if autonomous else ("reply",msg["content"],None,None)
@@ -598,10 +606,14 @@ def life_tick(restart=False,resident=None):
                 key=completed=None
                 stamp=now()
                 state=life.load(q,r,stamp)
+                if restart:
+                    budget.reconcile(q,r,state)
+                    state["share_draft"]=None
                 if state["enabled"]:
                     state["cues"]=interests.evidence(q,r)
                     completed=life.advance(state,stamp,restart)
                     key=initiative.run(q,r,state,stamp)
+                if restart or state["enabled"]:
                     life.save(q,r,state)
             if completed and not restart:
                 invitations.append((r,state["visit_peers"],*completed))
@@ -654,12 +666,21 @@ def process_share(r,key):
         return
     # No transaction or resident lock across network I/O. A chat, reminder or
     # owner setting may supersede this draft while the response is in flight.
+    def still_current():
+        with lock(r),db() as q:
+            stamp=now()
+            state=life.load(q,r,stamp)
+            draft=state.get("share_draft")
+            return (draft and draft["id"]==key and draft.get("sending")
+                    and initiative.valid_draft(q,r,state,draft,stamp))
+
     route,messages=work
     body=None
     try:
-        message,_,_=generate(r,"initiative:"+key,messages,run_id=key,only=route,phase="initiative")
+        message,_,_=generate(r,"initiative:"+key,messages,run_id=key,only=route,phase="initiative",
+                             before_send=still_current)
         body=message["content"].strip()
-    except BudgetBlocked:
+    except (BudgetBlocked,gateway.Cancelled):
         # Resident reservation is released by settle when no HTTP request was sent.
         pass
     except (Unavailable,Unconfirmed):

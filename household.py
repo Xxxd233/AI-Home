@@ -200,25 +200,45 @@ def pull(client,folder,key):
     return written
 
 
+def verify_parts(folder, key, name, verified):
+    meta=manifest(key,name,(folder/name).read_bytes())
+    for part in meta["parts"]:
+        if part in verified:
+            continue
+        path=folder/part
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("家庭备份缺少数据块")
+        read_block(key,part,path.read_bytes())
+        verified.add(part)
+
+
 def scheduled(day,zone,key):
     from datetime import datetime
     global ERROR
     try:
         folder=root()
-        for name in versions(folder):
-            date=datetime.fromtimestamp(int(name[:13])/1000,zone).date()
-            if date==day:
+        today=[name for name in versions(folder)
+               if datetime.fromtimestamp(int(name[:13])/1000,zone).date()==day]
+        verified=set()
+        invalid=[]
+        for name in today:
+            try:
+                verify_parts(folder,key,name,verified)
+            except (InvalidTag,ValueError,FileNotFoundError):
+                invalid.append(name)
+        if not today or today[0] in invalid:
+            # Rebuild from live data. A newer revision may no longer contain
+            # the bytes required by an older, damaged snapshot.
+            fresh=capture(folder,key)
+            verified.clear()
+            verify_parts(folder,key,fresh["name"],verified)
+            for name in invalid.copy():
                 try:
-                    meta=manifest(key,name,(folder/name).read_bytes())
-                    if not all((folder/part).is_file() and not (folder/part).is_symlink()
-                               for part in meta["parts"]):
-                        continue
-                    ERROR=None
-                    return
-                except (InvalidTag,ValueError):
-                    continue
-        capture(folder,key)
-        ERROR=None
+                    verify_parts(folder,key,name,verified)
+                    invalid.remove(name)
+                except (InvalidTag,ValueError,FileNotFoundError):
+                    pass
+        ERROR=("旧快照仍有损坏，请核对 "+invalid[0]) if invalid else None
     except Exception:
         ERROR="家庭备份失败，请检查服务日志"
         raise

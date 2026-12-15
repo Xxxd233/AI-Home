@@ -29,8 +29,13 @@ class Event(BaseModel):
     resolves: str | None = Field(default=None,pattern=r"^[a-zA-Z0-9_-]{1,80}$")
 
 
+def short_sentence(text):
+    # Strip sentence endings only. Keep quotation marks and attribution.
+    return norm(text).rstrip("。.!?~,;、… \t\r\n")
+
+
 def signal(text):
-    line = norm(text).rstrip("。!~ ")
+    line = short_sentence(text)
     if re.fullmatch(r"(?:我有点累了|我累了|别再提了|不要再提了|换个话题|先不聊这个了|别说了)",line):
         return "pause"
     if line in ("可以继续聊了","继续刚才的话题"):

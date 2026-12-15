@@ -15,6 +15,10 @@ from store import db, now
 SHARE_OUTPUT_TOKENS=128
 
 
+class Cancelled(Exception):
+    """The background job lost permission before dispatch."""
+
+
 class Unconfirmed(Exception):
     """A sent request could not be reconciled with the local ledger."""
 
@@ -91,7 +95,8 @@ def valid_call(calls):
             and len(topic)<=80)
 
 
-def generate(resident, request_id, messages, tools=None, *, run_id=None, preferred=None, only=None, phase=None):
+def generate(resident, request_id, messages, tools=None, *, run_id=None, preferred=None, only=None, phase=None,
+             before_send=None):
     run_id = run_id or uuid.uuid4().hex
     stage = "after_tool" if messages[-1]["role"]=="tool" else "chat"
     if phase:
@@ -127,6 +132,17 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                 blocked=reason
                 continue
             pending=True
+            # Budget admission may block. Check the live job after commit, with
+            # no policy lock held. Dispatch starts at the last successful check.
+            if before_send is not None:
+                status="cancelled"
+                try:
+                    allowed=before_send()
+                except Exception as exc:
+                    raise Cancelled from exc
+                if not allowed:
+                    raise Cancelled
+                status="dispatch_error"
             response = httpx.post(p["base"].rstrip("/")+"/chat/completions",
                 headers={"Authorization":"Bearer "+key}, json=body,
                 timeout=httpx.Timeout(p["timeout_s"],connect=min(5,p["timeout_s"])))
@@ -140,7 +156,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             pin,pout=u.get("prompt_tokens"),u.get("completion_tokens")
             if type(pin)!=int or type(pout)!=int or not (0<=pin<2**31 and 0<=pout<2**31):
                 pin=pout=None
-            elif (phase=="initiative" or reserved is not None) and not pin:
+            elif not pin:
                 # Some gateways send zero-filled placeholder usage on success.
                 pin=pout=None
             elif "usd_in" in p and "usd_out" in p:
@@ -178,7 +194,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                           resident,request_id,run_id,stage,seq)
                         if len(updated)!=1:
                             raise Unconfirmed
-                        spending.after_call(q,policy,stamp,cost is None)
+                        spending.after_call(q,policy,stamp,cost is None and status!="cancelled")
                 except Exception as exc:
                     raise Unconfirmed from exc
             elif status in ("unconfigured","cooldown"):

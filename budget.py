@@ -113,13 +113,20 @@ def warn_resident(q, r, s, stamp):
         spending.notice(q, r, view["day"], kind, stamp, view["remaining_microusd"])
 
 
+def reconcile(q, r, s):
+    """Startup only. Reuse persisted charges even if prices have changed."""
+    for run in list(s.get("share_meter", {}).get("runs", [])):
+        if run["status"] == "reserved":
+            settle(q, r, s, run["id"], None)
+
+
 def settle(q, r, s, key, route):
     """Reconcile even a discarded draft. Never take usage or price from generated text."""
     ledger = s.get("share_meter", {})
     run = next((x for x in ledger.get("runs", []) if x["id"] == key), None)
     if not run or run["status"] != "reserved":
         return
-    rows = q("""SELECT status,input_tokens,output_tokens FROM attempt
+    rows = q("""SELECT status,input_tokens,output_tokens,charge_microusd FROM attempt
         WHERE resident=? AND request_id=? AND run_id=? AND stage='initiative'""",
         r, "initiative:" + key, key)
     if len(rows) == 1 and rows[0]["status"] in spending.SKIPPED:
@@ -128,13 +135,14 @@ def settle(q, r, s, key, route):
         if s.get("share_attempt_at") == run["at"]:
             s["share_attempt_at"] = max((x["at"] for x in ledger["runs"]), default=None)
         return rows[0]["status"]
-    if len(rows) != 1 or rows[0]["input_tokens"] is None or rows[0]["output_tokens"] is None:
+    amount = rows[0]["charge_microusd"] if len(rows) == 1 else None
+    if amount is None and route and len(rows) == 1 and rows[0]["input_tokens"] and rows[0]["output_tokens"] is not None:
+        amount = price(route, rows[0]["input_tokens"], rows[0]["output_tokens"])
+    if amount is None:
         run["status"] = "unconfirmed"
         spending.notice(q, r, ledger["day"], "unknown", run["at"],
                         allowance(s, run["at"])["remaining_microusd"])
         return
-    row = rows[0]
-    amount = price(route, row["input_tokens"], row["output_tokens"])
     status = "overrun" if amount > run["reserved_microusd"] else "estimated"
     run.update(status=status, amount_microusd=amount)
     s["autonomous_cost"] = round(s["autonomous_cost"] + amount / 1e6, 6)
@@ -150,7 +158,7 @@ def report(q, r, s, stamp):
     rows = q("""SELECT COALESCE(stage,'legacy') AS stage, COUNT(*) AS calls,
         COUNT(*)-COUNT(estimated_usd) AS unpriced, COALESCE(SUM(estimated_usd),0) AS known_usd
         FROM attempt WHERE resident=? AND created>=? AND created<?
-        AND status NOT IN (?,?,?)
+        AND status NOT IN (?,?,?,?)
         GROUP BY COALESCE(stage,'legacy') ORDER BY stage""",
         r, start, end, *spending.SKIPPED)
     view = allowance(s, stamp)

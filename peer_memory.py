@@ -136,7 +136,7 @@ def save(q, r, peer, stamp, old, opening, reply, origin, impression, *,
 
 def pause(line):
     return (relationship.signal(line) == "pause" or
-            norm(line).rstrip("。!~ ") in ("我想自己待会儿", "我想先静一静", "我想先一个人待会儿"))
+            relationship.short_sentence(line) in ("我想自己待会儿", "我想先静一静", "我想先一个人待会儿"))
 
 
 def record_pair(q, opening, reply, stamp, origin):

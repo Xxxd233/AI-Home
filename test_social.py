@@ -440,9 +440,9 @@ class Social(unittest.TestCase):
         day = lambda t: life.local(t).date().isoformat()
         for elapsed in (-social.DAY, 60_000, social.DAY, 7*social.DAY-1):
             t = item.created + elapsed
-            self.assertFalse(social.eligible(state, day(t), t, item.topic))
+            self.assertFalse(social.eligible(state, day(t), t, item.topic, self.d))
         t = item.created+7*social.DAY
-        self.assertTrue(social.eligible(state, day(t), t, item.topic))
+        self.assertTrue(social.eligible(state, day(t), t, item.topic, self.d))
 
     def test_worker_expires_room_while_model_is_still_running(self):
         self.cap(25000)
@@ -478,3 +478,46 @@ class Social(unittest.TestCase):
         self.assert_finished("expired")
         self.assertEqual(self.scenes(self.d), [])
         self.assertEqual(self.post.call_count, 1)
+
+    def test_stop_while_host_waits_for_budget(self):
+        self.cap(25000)
+        item = self.invite(paid=True)
+        self.post.return_value = test_core.ok("我画了一盆花")
+        entered, release = threading.Event(), threading.Event()
+        admit = app.spending.admit
+
+        def delayed(*args, **kwargs):
+            if item.published == 1:
+                entered.set()
+                if not release.wait(10):
+                    raise RuntimeError("未能叫停")
+            return admit(*args, **kwargs)
+
+        with patch("spending.admit", delayed), ThreadPoolExecutor(1) as worker:
+            future = worker.submit(self.run_visit, item)
+            try:
+                self.assertTrue(entered.wait(10))
+                self.assertEqual(self.c.post("/rooms/stop").status_code, 200)
+            finally:
+                release.set()
+            future.result(timeout=10)
+        self.assertEqual(self.post.call_count, 1)
+        self.assertEqual(len(self.scenes(self.d)), 1)
+        self.assertEqual(self.view()["calls"], 1)
+        self.assertEqual(self.view()["held_microusd"], 0)
+        self.assertEqual(self.view()["pending"], 0)
+        with store.db() as q:
+            self.assertEqual(q("SELECT status FROM attempt WHERE resident=?",self.d),[{"status":"cancelled"}])
+
+    def test_topic_is_pair_specific(self):
+        item=self.invite()
+        self.run_visit(item)
+        self.stamp=item.created+social.DAY
+        for who,peers in ((self.f,[self.d,self.third]),(self.d,[self.f]),(self.third,[self.f])):
+            self.configure(who,enabled=True,visit_peers=peers)
+            self.adjust(who,last=self.stamp,activity="空闲",energy=90,load=0,sleepiness=0)
+        def schedule(a,b):
+            return social.schedule([(a,[b],self.stamp,item.topic)],app.lock,app.now)
+        self.assertIsNone(schedule(self.d,self.f))
+        self.assertIsNone(schedule(self.f,self.d))
+        self.assertIsNotNone(schedule(self.f,self.third))

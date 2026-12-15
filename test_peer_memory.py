@@ -333,3 +333,16 @@ class Peers(unittest.TestCase):
         self.mark(self.a, entry["reply_id"], "no", "broken", 422)
         self.assertEqual(self.state(self.b)["trust"], 0)
         self.post.assert_not_called()
+
+    def test_pause_punctuation_cannot_repair_or_strengthen(self):
+        self.enable()
+        self.mark(self.a,self.talk(),"conflict","disagree")
+        self.stamp+=DAY
+        for end in (".","。","……","!","！？","~","，"):
+            reply=self.talk("再画画吧","我想先静一静"+end)
+            self.assertEqual(self.state(self.a+"/history")[0]["detail"]["reason"],"pause")
+            self.mark(self.a,reply,"fix","repair",422,resolves="conflict")
+            self.assertTrue(self.state(self.b)["wants_space"])
+            self.assertEqual(self.state(self.a)["familiarity"],1)
+        self.assertFalse(peer_memory.pause("他说“我想先静一静。”"))
+        self.assertTrue(peer_memory.pause("我有点累了."))

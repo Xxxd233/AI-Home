@@ -91,7 +91,7 @@ def put(s,candidate,stamp,body,source):
         s["away"]["completed"].pop(name,None)
     counts=s.setdefault("share_counts",{})
     counts[name]=counts.get(name,0)+1
-    s["share"]=dict(id=str(candidate["at"]),day=life.local(stamp).date().isoformat(),
+    s["share"]=dict(id=uuid.uuid4().hex,completed_at=candidate["at"],day=life.local(stamp).date().isoformat(),
                     queued=stamp,activity=name,body=body,read=False,source=source)
     note(s,stamp,"分享","已入箱")
 

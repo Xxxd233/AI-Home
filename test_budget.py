@@ -367,3 +367,44 @@ class Autonomous(unittest.TestCase):
             asyncio.run(exercise())
         self.assertEqual(self.post.call_count,1)
         self.assertEqual(self.inbox()[0]["body"],TEXT)
+
+    def interrupted_finish(self, blocked):
+        self.opt_in()
+        job = self.queue()
+        with patch("initiative.finish", side_effect=RuntimeError("模拟停机")), \
+             patch("spending.admit", return_value=(None,"exhausted") if blocked else (2304,None)):
+            with self.assertRaisesRegex(RuntimeError,"模拟停机"):
+                app.process_share(*job)
+        self.assertEqual(self.view()["initiative"]["held_microusd"],2304)
+        with patch.dict(os.environ,INITIATIVE_PROVIDERS="[]"):
+            for _ in range(2):
+                app.life_tick(restart=True,resident=self.f)
+        self.assertEqual(self.inbox(),[])
+        self.assertEqual(self.post.call_count,0 if blocked else 1)
+        view = self.view()["initiative"]
+        self.assertEqual(view["held_microusd"],0)
+        self.assertEqual(view["calls_used"],0 if blocked else 1)
+        self.assertEqual(view["spent_microusd"],0 if blocked else 120)
+
+    def test_recover_unsubmitted(self):
+        self.interrupted_finish(True)
+
+    def test_recover_known_charge_without_route(self):
+        self.interrupted_finish(False)
+
+    def test_revoke_draft_after_admission(self):
+        from contextlib import contextmanager
+        self.opt_in()
+        job=self.queue()
+        @contextmanager
+        def revoke():
+            with store.db() as q:
+                yield q
+            if not getattr(revoke,"done",False):
+                revoke.done=True
+                self.set(share_model=False)
+        with patch("gateway.db",revoke):
+            app.process_share(*job)
+        self.post.assert_not_called()
+        self.assertEqual(self.view()["initiative"]["calls_used"],0)
+        self.assertEqual(self.view()["stages"],[])

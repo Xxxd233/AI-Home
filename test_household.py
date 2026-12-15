@@ -142,3 +142,46 @@ class Household(unittest.TestCase):
                 household.pull(self.c,folder,self.key)
             self.assertFalse((folder/latest["name"]).exists())
             self.assertEqual(household.recover(folder/result["name"],self.key)["counts"],result["counts"])
+
+    def test_scheduled_authenticates_existing_block_and_repairs(self):
+        from datetime import datetime, timezone
+        old=self.capture()
+        folder=household.root()
+        path=folder/old["name"]
+        meta=household.manifest(self.key,path.name,path.read_bytes())
+        part=folder/meta["parts"][0]
+        part.write_bytes(part.read_bytes()[:14])
+        stamp=meta["created"]+1
+        with patch("store.now",return_value=stamp):
+            household.scheduled(datetime.fromtimestamp(meta["created"]/1000,timezone.utc).date(),
+                                timezone.utc,self.key)
+        self.assertIsNone(household.ERROR)
+        self.assertEqual(household.recover(path,self.key)["counts"],old["counts"])
+
+    def test_changed_data_preserves_warning_for_unrecoverable_history(self):
+        from datetime import datetime, timezone
+        self.enterContext(patch.object(household,"ERROR",None))
+        stamp=1893466800000
+        day=datetime.fromtimestamp(stamp/1000,timezone.utc).date()
+        with patch("store.now",return_value=stamp):
+            old=self.capture()
+        folder=household.root()
+        path=folder/old["name"]
+        meta=household.manifest(self.key,path.name,path.read_bytes())
+        # Locate the block containing this resident, even in shared PG tests.
+        for part in meta["parts"]:
+            raw=household.read_block(self.key,part,(folder/part).read_bytes())
+            if self.f.encode() in raw and b'"resident"' in raw:
+                (folder/part).write_bytes(b"truncated")
+                break
+        else:
+            self.fail("missing resident")
+        with store.db() as q:
+            q("UPDATE resident SET persona=? WHERE id=?","新版本",self.f)
+        with patch("store.now",return_value=stamp+1):
+            for _ in range(2):
+                household.scheduled(day,timezone.utc,self.key)
+                self.assertIn(path.name,household.ERROR)
+        names=household.versions(folder)
+        self.assertEqual(len(names),2)
+        household.recover(folder/names[0],self.key)

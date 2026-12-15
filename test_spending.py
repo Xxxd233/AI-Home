@@ -251,6 +251,12 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.view()["spent_microusd"],120)
         self.assertEqual(self.view()["calls"],1)
 
+        self.cap(20000)
+        self.post.return_value=test_core.ok("重复调用")
+        self.assertEqual(self.chat("tool",tool=True).status_code,409)
+        self.assertEqual(self.post.call_count,1)
+        self.assertEqual(self.view()["spent_microusd"],120)
+
     def test_pause_blocks_rooms_and_reflection_but_free_reminder_works(self):
         self.c.patch(self.path+"/life",json=dict(enabled=True,reflect=True))
         self.c.post(self.path+"/chat",json=dict(request_id="video",text="看完了",video_event="one"))
@@ -363,6 +369,12 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.chat("another").status_code,409)
         self.post.assert_not_called()
 
+        self.assertEqual(self.view()["pending"],0)
+        self.assertEqual(self.chat("lost").status_code,409)
+        self.assertEqual(self.cap(8000)["level"],"low")
+        self.assertIn("low",[row["kind"] for row in self.alerts()])
+        self.post.assert_not_called()
+
     def test_preupgrade_charge_is_included(self):
         with store.db() as q:
             q("""INSERT INTO attempt(resident,request_id,status,created,estimated_usd)
@@ -370,3 +382,11 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.cap(6200)["spent_microusd"],120)
         self.assertEqual(self.chat("a").status_code,409)
         self.post.assert_not_called()
+
+    def test_unknown_zero_usage_before_limit(self):
+        self.post.return_value=httpx.Response(200,json=dict(choices=[dict(message=dict(content="成功"))],
+            usage=dict(prompt_tokens=0,completion_tokens=0)))
+        self.assertEqual(self.chat("zero").status_code,200)
+        self.assertEqual(self.cap(10000)["level"],"unknown")
+        self.assertEqual(self.chat("next").status_code,409)
+        self.assertEqual(self.post.call_count,1)

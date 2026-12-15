@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS budget_notice(
 CREATE INDEX IF NOT EXISTS unread_budget ON budget_notice(acknowledged,created);
 """
 
-SKIPPED = ("unconfigured", "cooldown", "budget_blocked")
+SKIPPED = ("unconfigured", "cooldown", "budget_blocked", "cancelled")
 REASONS = {
     "low": "今日预算剩余不超过 20%。",
     "critical": "今日预算剩余不超过 5%。",
@@ -88,7 +88,7 @@ def report(q, stamp, policy=None):
         COUNT(CASE WHEN estimated_usd IS NULL THEN 1 END) AS unpriced,
         COUNT(CASE WHEN estimated_usd IS NULL AND reserved_microusd IS NULL THEN 1 END) AS uncovered,
         COUNT(CASE WHEN charge_microusd>reserved_microusd THEN 1 END) AS overruns
-        FROM attempt WHERE created>=? AND created<? AND status NOT IN (?,?,?)""",
+        FROM attempt WHERE created>=? AND created<? AND status NOT IN (?,?,?,?)""",
         start, end, *SKIPPED)[0]
     # Legacy attempts only have dollar estimates, without integer reservations.
     legacy = Decimal(str(row["legacy"])) * 1000000
@@ -135,6 +135,9 @@ def resume(q, stamp):
     view = report(q, stamp)
     if view["daily_microusd"] is not None and view["pending"]:
         notice(q,"",view["day"],"unknown",stamp,view["remaining_microusd"])
+    # Keep the hold and duplicate protection, but no worker will settle it.
+    if q("UPDATE attempt SET status='interrupted' WHERE status='pending' RETURNING status"):
+        warn(q,report(q,stamp),stamp)
 
 
 def configure(q, change, stamp):

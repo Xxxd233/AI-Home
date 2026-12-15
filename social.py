@@ -69,11 +69,14 @@ def available(q, who, peer, state, stamp):
     )
 
 
-def eligible(state, day, stamp, topic):
+def eligible(state, day, stamp, topic, peer):
     last = state.get("visit_last")
     if last and (last["day"] >= day or stamp-last["at"] < 12*60*life.MINUTE):
         return False
-    recent = state["visit_topics"].get(topic)
+    # Older snapshots stored only a topic. Honour the remaining legacy
+    # cooldown for at most its original week when the peer is unknown.
+    topics = state["visit_topics"]
+    recent = topics.get(peer+":"+topic, topics.get(topic))
     return recent is None or stamp-recent >= 7*DAY
 
 
@@ -125,7 +128,8 @@ def schedule(candidates, lock, clock):
                 continue
             with store.db() as q:
                 states = ready_pair(q, guest, host, stamp)
-                if not states or not all(eligible(s, day, stamp, topic) for s in states.values()):
+                if not states or not (eligible(states[guest], day, stamp, topic, host)
+                                      and eligible(states[host], day, stamp, topic, guest)):
                     continue
                 if states[guest]["energy"] < 45 or states[guest]["load"] >= 55:
                     continue
@@ -138,7 +142,8 @@ def schedule(candidates, lock, clock):
                                            peer=host if who == guest else guest,
                                            role="guest" if who == guest else "host")
                     if who == guest:
-                        s["visit_topics"][topic] = stamp
+                        s["visit_topics"] = {k:v for k,v in s["visit_topics"].items() if stamp-v < 7*DAY}
+                        s["visit_topics"][host+":"+topic] = stamp
                     life.save(q, who, s)
             return rooms.invite(guest, host, topic, stamp, states[host]["visit_door"],
                                 "model" if chosen else "local")
@@ -190,7 +195,7 @@ def respond(item, lock, clock):
             return chosen
 
 
-def speak(item, who, chosen, previous):
+def speak(item, who, chosen, previous, before_send):
     if not chosen:
         week = life.local(item.created).date().toordinal() // 7
         lines = (DIALOGUE, ALTERNATES)[week % 2][item.topic]
@@ -205,7 +210,7 @@ def speak(item, who, chosen, previous):
         dict(role="user", content=json.dumps(data, ensure_ascii=False)),
     ]
     reply, _, _ = gateway.generate(who, "visit:"+item.ticket, messages, run_id=item.ticket,
-                                   only=chosen[who], phase="visit")
+                                   only=chosen[who], phase="visit", before_send=before_send)
     return reply["content"].strip()
 
 
@@ -214,6 +219,13 @@ def process(item, lock, clock):
     chosen = respond(item, lock, clock)
     if chosen is None:
         return
+    def still_current():
+        with pair_lock(lock, item.people) as held:
+            if not held:
+                return False
+            with store.db() as q:
+                return active(q, item, clock()) is not None
+
     status = "interrupted"
     previous = None
     reply_to = None
@@ -226,7 +238,7 @@ def process(item, lock, clock):
                 with store.db() as q:
                     if not active(q, item, clock()):
                         return
-            text = speak(item, who, chosen, previous)
+            text = speak(item, who, chosen, previous, still_current)
             if text == "SKIP":
                 status = "skipped"
                 return
@@ -248,6 +260,8 @@ def process(item, lock, clock):
                 item.published += 1
                 previous = text
         status = "done"
+    except gateway.Cancelled:
+        status = "interrupted"
     except gateway.BudgetBlocked:
         status = "budget_blocked"
     except gateway.Unconfirmed:

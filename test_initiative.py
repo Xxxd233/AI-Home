@@ -133,3 +133,16 @@ class Initiative(unittest.TestCase):
             s["share"]["read"]=True
             self.assertEqual(finish(now+7*day),now+7*day)
         self.http.assert_not_called()
+
+    def test_same_instant_ack_scoped_to_resident(self):
+        stamp=self.clock.return_value
+        with store.db() as q:
+            for who in (self.f,self.d):
+                s=life.load(q,who,stamp)
+                initiative.put(s,dict(activity="绘画",at=stamp),stamp,"测试","local")
+                life.save(q,who,s)
+        a,b=[app.life_state(r)["share"] for r in (self.f,self.d)]
+        self.assertNotEqual(a["id"],b["id"])
+        self.assertEqual(a["completed_at"],b["completed_at"])
+        self.assertEqual(self.c.post("/residents/"+self.d+"/shares/"+a["id"]+"/ack").status_code,404)
+        self.assertFalse(app.life_state(self.d)["share"]["read"])
