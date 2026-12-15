@@ -32,6 +32,7 @@ class Settings(BaseModel):
     visit_peers: list[Peer] | None=Field(default=None,max_length=16)
     visit_door: Literal["auto","ask","closed"] | None=None
     visit_provider: str | None=Field(default=None,max_length=128)
+    peer_memory: bool | None=Field(default=None,strict=True)
     homecoming: bool | None=Field(default=None,strict=True)
     away_minutes: int | None=Field(default=None,ge=30,le=10080,strict=True)
     share_daily: bool | None=None
@@ -45,7 +46,7 @@ class Settings(BaseModel):
 def initial(stamp):
     return dict(**interests.defaults(),share_daily=False,share_candidate=None,share=None,
                 visit_peers=[],visit_door="auto",visit_provider="",visit_last=None,visit_topics={},
-                homecoming=False,away_minutes=360,away=None,recap=None,
+                peer_memory=False,homecoming=False,away_minutes=360,away=None,recap=None,
                 share_model=False,daily_share_calls=0,daily_share_microusd=0,share_draft=None,
                 decisions=[],growth=True,completed_days={},reflect=False,auto_diary=True,
                 dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,
@@ -166,9 +167,9 @@ def configure(s,changes,stamp,*,paused=False):
     # Never send an old draft under a new permission, price limit or activity policy.
     updated=changes.model_dump(exclude_none=True)
     if any(s.get(key)!=value for key,value in updated.items()
-           if key not in ("viewed_minutes","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):
+           if key not in ("viewed_minutes","peer_memory","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):
         s.update(share_candidate=None,share_draft=None)
-    for key in ("homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
+    for key in ("peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
         if key in updated:
             s[key]=updated[key]
     if changes.visit_peers is not None:

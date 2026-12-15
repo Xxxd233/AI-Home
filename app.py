@@ -5,6 +5,7 @@ import homecoming
 import household
 import re
 import rooms
+import peer_memory
 import social
 import growth
 import reflection
@@ -78,7 +79,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.6.4",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.6.5",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -363,6 +364,35 @@ def trace(r:str, request_id:str):
             "attempts":rows,"provider_ms":sum(a["ms"] for a in actual),
             "known_usd":sum(a["estimated_usd"] or 0 for a in actual),
             "unpriced":sum(a["estimated_usd"] is None for a in actual)}
+
+
+def check_peer(q,r,peer):
+    get(q,r)
+    # In an offline single-resident restore, the other profile may be absent.
+    if r==peer or not (q("SELECT 1 FROM resident WHERE id=?",peer) or
+                       q("SELECT 1 FROM peer_log WHERE resident=? AND peer=? LIMIT 1",r,peer)):
+        raise HTTPException(404)
+
+
+@app.get("/residents/{r}/peers/{peer}")
+def peer_state(r:str,peer:str):
+    with db() as q:
+        check_peer(q,r,peer)
+        return peer_memory.view(q,r,peer,now())
+
+
+@app.get("/residents/{r}/peers/{peer}/history")
+def peer_history(r:str,peer:str,before:int|None=None):
+    with db() as q:
+        check_peer(q,r,peer)
+        return peer_memory.history(q,r,peer,before)
+
+
+@app.post("/residents/{r}/peers/{peer}/events")
+def peer_event(r:str,peer:str,event:peer_memory.Annotation):
+    with lock(r),rooms.guard,db() as q:
+        check_peer(q,r,peer)
+        return peer_memory.annotate(q,r,peer,event,now())
 
 
 @app.get("/residents/{r}/relationship")

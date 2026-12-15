@@ -17,6 +17,8 @@ TABLES = dict(resident="id", turn="ordinal", memory="topic,revision",
               formation="source", relationship_log="ordinal", promise="created,id",
               attempt="created,request_id,seq", life="resident", contact="source", dream="woke", reflection="source", shared_scene="created,event_id")
 TABLES.update(boundary="resident",chat_options="request_id")
+V8_TABLES=TABLES.copy()
+TABLES["peer_log"]="peer,ordinal"
 LIMIT = 512*1024*1024
 
 
@@ -43,6 +45,16 @@ def readable(table, row):
         new=detail["after"]
         if new["version"]!=detail["before"]["version"]:
             return f"\n【关系摘要】{row['source']}\n{new['summary']}"
+    if table=="peer_log":
+        detail=json.loads(row["detail"])
+        new=detail["after"]
+        origin={"room":"房间对话","model":"模型串门","local":"本地模拟"}[detail["origin"]]
+        if detail["event"]:
+            origin+=" · 屋主标注"
+        line=f"\n【我与{row['peer']}】{origin} · {row['reply_id']}\n{new['impression']}"
+        if new["version"]!=detail["before"]["version"]:
+            line+="\n"+new["summary"]
+        return line
     if table=="shared_scene":
         return f"\n【共同经历】{row['room']} · {row['recollection']}"
     if table=="promise":
@@ -92,7 +104,7 @@ def _pack(r,data,txt):
                     checksum.update(block)
                     dest.write(block)
             hashes[name]=checksum.hexdigest()
-        meta=dict(version=8,resident=r,counts=counts,created=store.now(),sha256=hashes)
+        meta=dict(version=9,resident=r,counts=counts,created=store.now(),sha256=hashes)
         z.writestr("manifest.json",encode(meta))
     return buf.getvalue()
 
@@ -105,7 +117,7 @@ def restore(source,target):
             raise ValueError("文件清单或体积异常")
         meta=json.loads(z.read("manifest.json"))
         r=meta["resident"]
-        if meta["version"] not in (1,2,3,4,5,6,7,8) or not re.fullmatch("[a-z0-9_-]{1,40}",r):
+        if meta["version"] not in (1,2,3,4,5,6,7,8,9) or not re.fullmatch("[a-z0-9_-]{1,40}",r):
             raise ValueError("备份版本或居民编号异常")
         hashes={}
         for name in ("memory.txt","restore.jsonl"):
@@ -125,6 +137,8 @@ def _restore(rows,target,r,meta):
     try:
         store.init(sqlite_path=target)
         counts=dict.fromkeys(TABLES,0)
+        if meta["version"]<9:
+            meta["counts"].setdefault("peer_log",0)
         if meta["version"]<7:
             meta["counts"].update(boundary=0,chat_options=0)
         if meta["version"]<6:

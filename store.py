@@ -69,6 +69,7 @@ def db(*, sqlite_path=None):
 
 def init(*, sqlite_path=None):
     import rooms
+    import peer_memory
     import reflection
     import spending
     with db(sqlite_path=sqlite_path) as q:
@@ -85,6 +86,8 @@ def init(*, sqlite_path=None):
         q(dreams.SCHEMA)
         q(reflection.SCHEMA)
         q(rooms.SCHEMA)
+        q(peer_memory.SCHEMA)
+        q("CREATE INDEX IF NOT EXISTS peer_repeats ON peer_log(resident,peer,fingerprint,created)")
         q("CREATE INDEX IF NOT EXISTS memory_retirements ON memory(resident,topic,revision) WHERE fact=''")
         q("CREATE INDEX IF NOT EXISTS memory_sources ON memory(resident,topic,source,revision)")
         q("CREATE INDEX IF NOT EXISTS due_tasks ON promise(state,planned)")

@@ -14,8 +14,9 @@ import archive
 import snapshots
 import store
 
-V1_TABLES = {**archive.TABLES, "room_request": "initiator,request_id"}
-TABLES = {**V1_TABLES, "house_budget": "id", "budget_notice": "created,id"}
+V1_TABLES = {**archive.V8_TABLES, "room_request": "initiator,request_id"}
+V2_TABLES = {**V1_TABLES, "house_budget": "id", "budget_notice": "created,id"}
+TABLES = {**V2_TABLES, "peer_log": archive.TABLES["peer_log"]}
 BLOCK = 512 * 1024
 NAME = r"[0-9]{13}-[0-9a-f]{64}\.home"
 PART = r"[0-9a-f]{64}\.part"
@@ -56,8 +57,8 @@ def manifest(key, name, data):
     if not re.fullmatch(NAME,name) or archive.digest(data)!=name[14:-5]:
         raise ValueError("家庭清单校验失败")
     meta=json.loads(open_data(key,"household-v1",data))
-    expected=V1_TABLES if meta["version"]==1 else TABLES
-    if (meta["version"] not in (1,2) or name[:13]!=str(meta["created"])
+    expected={1:V1_TABLES,2:V2_TABLES,3:TABLES}.get(meta["version"])
+    if (expected is None or name[:13]!=str(meta["created"])
             or set(meta["counts"])!=set(expected)
             or not all(re.fullmatch(PART,n) for n in meta["parts"])):
         raise ValueError("不支持的家庭清单")
@@ -107,7 +108,7 @@ def capture(folder,key):
                 read_block(key,name,data)
                 snapshots.atomic_write(path,data)
                 written+=1
-        meta=dict(version=2,created=stamp,parts=parts,counts=counts)
+        meta=dict(version=3,created=stamp,parts=parts,counts=counts)
         data=seal(key,"household-v1",archive.encode(meta))
         name=f"{stamp}-{archive.digest(data)}.home"
         manifest(key,name,data)

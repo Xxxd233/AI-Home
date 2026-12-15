@@ -7,6 +7,7 @@ import os
 import gateway
 import initiative
 import life
+import peer_memory
 import relationship
 import rooms
 import store
@@ -58,6 +59,7 @@ def available(q, who, peer, state, stamp):
         return False
     if (initiative.quiet(state, stamp) or initiative.tired(state)
             or state.get("share_draft") or state.get("share_candidate")
+            or peer_memory.wants_space(q, who, peer, state, stamp)
             or relationship.latest(q, who)["paused"] or initiative.reservation(q, who, stamp)):
         return False
     return not (
@@ -214,6 +216,7 @@ def process(item, lock, clock):
         return
     status = "interrupted"
     previous = None
+    reply_to = None
     previous_at = item.created - 1
     try:
         for who in item.people:
@@ -240,7 +243,8 @@ def process(item, lock, clock):
                     # Two local lines can land in the same millisecond. Keep
                     # their order stable when read back through the scenes API.
                     previous_at = max(stamp, previous_at + 1)
-                    rooms.publish_to(q, item.host, item.people, who, text, previous_at, item.source)
+                    reply_to = rooms.publish_to(q, item.host, item.people, who, text, previous_at,
+                                                item.source, reply_to=reply_to)
                 item.published += 1
                 previous = text
         status = "done"

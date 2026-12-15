@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import gateway
+import peer_memory
 import store
 
 SCHEMA="""CREATE TABLE IF NOT EXISTS shared_scene(
@@ -243,18 +244,21 @@ def rooms():
                              if min(t,leases.get(h,0))>monotonic()])
 
 
-def publish(room,people,speaker,text):
+def publish(room,people,speaker,text,*,reply_to=None):
     with store.db() as q:
-        return publish_to(q,room,people,speaker,text,store.now())
+        return publish_to(q,room,people,speaker,text,store.now(),reply_to=reply_to)
 
 
-def publish_to(q,room,people,speaker,text,stamp,source=None):
+def publish_to(q,room,people,speaker,text,stamp,source=None,*,reply_to=None):
     event=uuid.uuid4().hex
     label={"local":"【串门·本地模拟】","model":"【串门·模型对话】"}.get(source,"")
     for r in people:
         prefix="我说" if r==speaker else "我听见"+("屋主" if speaker==OWNER else speaker)+"说"
         q("INSERT INTO shared_scene VALUES(?,?,?,?,?,?)",r,event,stamp,room,speaker,prefix+"：“"+text+"”"+label)
-    return dict(event_id=event,speaker=speaker,text=text)
+    message=dict(event_id=event,speaker=speaker,text=text)
+    if reply_to is not None and speaker!=OWNER and reply_to["speaker"]!=OWNER:
+        peer_memory.record_pair(q,reply_to,message,stamp,source or "room")
+    return message
 
 
 class Scene(BaseModel):
@@ -364,7 +368,8 @@ def exchange(x,initiator):
                     status="skipped"
                     break
                 if body!="SKIP":
-                    transcript.append(publish(room,ids,person["id"],body[:600]))
+                    opening=transcript[0] if initiator!=OWNER and transcript else None
+                    transcript.append(publish(room,ids,person["id"],body[:600],reply_to=opening))
     finally:
         with guard:
             if floor.get(room)==token:

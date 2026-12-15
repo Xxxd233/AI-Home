@@ -271,8 +271,9 @@ def worker(days):
     # Use new local days to exercise the persistent cooldown without real waiting.
     def knock_day(activity, door):
         nonlocal stamp
-        app.life_config(a,life.Settings(enabled=True,visit_peers=[b],interests=[activity],explore=False))
+        app.life_config(a,life.Settings(enabled=True,visit_peers=[b],peer_memory=True,interests=[activity],explore=False))
         app.life_config(b,life.Settings(enabled=True,visit_peers=[a],daily_minutes=0,
+                                       peer_memory=True,interests=["绘画"],
                                        share_daily=False,share_model=False,visit_door=door))
         for _ in range(6):
             stamp+=5*life.MINUTE
@@ -287,6 +288,9 @@ def worker(days):
     social.process(first,app.lock,app.now)
     check(rooms.outing is None and rooms.location(a)==a and not rooms.memories(b),
           "一次拒绝即结束拜访，不留下未说过的话")
+    check(not app.peer_history(a,b) and not app.peer_history(b,a),
+          "婉拒不改变任何一方的关系")
+    owner_view=app.relationship_state(a)
     stamp+=86400000
     second=knock_day("散步","auto")
     check(bool(second) and second.guest==a and second.host==b,"次日从新活动发起拜访")
@@ -298,7 +302,14 @@ def worker(days):
           {x["event_id"] for x in heard}=={x["event_id"] for x in rooms.memories(a)} and
           rooms.location(a)==a and rooms.location(b)==b and calls==baseline+2,
           "零预算本地串门仅各说一句，双方各自记下共同经历，结束即回房")
-    return {"串门实录":[row["recollection"] for row in reversed(heard)],"回家近况":recap["text"],"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
+    visitor,host=app.peer_state(a,b),app.peer_state(b,a)
+    check(visitor["familiarity"]==host["familiarity"]==1 and visitor["rapport"]==1
+          and host["rapport"]==0 and visitor["trust"]==host["trust"]==0
+          and visitor["impression"]!=host["impression"]
+          and owner_view["version"]==app.relationship_state(a)["version"] and calls==baseline+2,
+          "相同的散步话题留下两份独立感受，不改变对屋主的看法或增加模型请求")
+    return {"双方印象":[visitor["impression"],host["impression"]],
+            "串门实录":[row["recollection"] for row in reversed(heard)],"回家近况":recap["text"],"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 
 
@@ -324,6 +335,6 @@ if __name__=="__main__":
             print("梦境数量",report["梦境数量"],"梦境日记数量",report["梦境日记数量"])
             print("活动分钟",report["活动分钟"])
             print("回家近况",report["回家近况"])
-            print("串门实录",*report["串门实录"],sep="\n")
+            print("串门实录",*report["串门实录"],"双方印象",*report["双方印象"],sep="\n")
             print("本地活动分享次数",report["主动分享次数"])
             print("摘要更新次数",report["摘要更新次数"],"模拟模型请求",report["模拟模型请求"])
