@@ -126,7 +126,8 @@ def settle(q, r, s, key, route):
     run = next((x for x in ledger.get("runs", []) if x["id"] == key), None)
     if not run or run["status"] != "reserved":
         return
-    rows = q("""SELECT status,input_tokens,output_tokens,charge_microusd FROM attempt
+    rows = q(f"""SELECT status,input_tokens,output_tokens,charge_microusd,
+        CASE WHEN {spending.UNKNOWN_SQL} THEN 1 ELSE 0 END AS cost_unknown FROM attempt
         WHERE resident=? AND request_id=? AND run_id=? AND stage='initiative'""",
         r, "initiative:" + key, key)
     if len(rows) == 1 and rows[0]["status"] in spending.SKIPPED:
@@ -135,9 +136,14 @@ def settle(q, r, s, key, route):
         if s.get("share_attempt_at") == run["at"]:
             s["share_attempt_at"] = max((x["at"] for x in ledger["runs"]), default=None)
         return rows[0]["status"]
-    amount = rows[0]["charge_microusd"] if len(rows) == 1 else None
-    if amount is None and route and len(rows) == 1 and rows[0]["input_tokens"] and rows[0]["output_tokens"] is not None:
-        amount = price(route, rows[0]["input_tokens"], rows[0]["output_tokens"])
+    # Explicit non-dispatch above can release a hold. Unknown usage cannot,
+    # even when an older gateway persisted a zero charge alongside it.
+    amount = None
+    if len(rows) == 1 and not rows[0]["cost_unknown"]:
+        row = rows[0]
+        amount = row["charge_microusd"]
+        if amount is None and route and row["input_tokens"] and row["output_tokens"] is not None:
+            amount = price(route, row["input_tokens"], row["output_tokens"])
     if amount is None:
         run["status"] = "unconfirmed"
         spending.notice(q, r, ledger["day"], "unknown", run["at"],

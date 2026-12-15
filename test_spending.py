@@ -430,9 +430,45 @@ class Spending(unittest.TestCase):
     def test_policy_changes_during_dispatch_check(self):
         self.cap(9000)
         with store.db() as q:
+            reads=[]
             def changed(sql,*args):
-                if sql.startswith("SELECT revision FROM house_budget"):
-                    self.cap(0)
+                reads.append(sql)
+                self.cap(0)
                 return q(sql,*args)
             self.assertFalse(spending.permits_dispatch(changed,self.stamp,require_limit=True))
+            self.assertEqual(len(reads),1)
         self.assertEqual(self.view()["daily_microusd"],0)
+
+    def test_concurrent_settlement_before_final_authorization(self):
+        # Settle a real second gateway call (mock HTTP) at the last database
+        # read. Settlement changes the ledger, not the policy revision.
+        revision=self.cap(20000)["revision"]
+        started,release=threading.Event(),threading.Event()
+        def delayed(*args,**kwargs):
+            started.set()
+            if not release.wait(10):
+                raise RuntimeError("settlement timeout")
+            return httpx.Response(200,json=dict(choices=[dict(message=dict(content="收到"))],
+                usage=dict(prompt_tokens=8000,completion_tokens=10)))
+        self.post.side_effect=delayed
+        with ThreadPoolExecutor(1) as pool,store.db() as q:
+            other=pool.submit(self.generate,self.d,"concurrent")
+            try:
+                self.assertTrue(started.wait(10))
+                self.assertTrue(spending.permits_dispatch(q,self.stamp,require_limit=True))
+                reads=[]
+                def interleave(sql,*args):
+                    reads.append(sql)
+                    # On the old split path, release only before the final
+                    # revision read. On the fixed path, before the single query.
+                    if "house_budget" in sql and ("attempt" in sql or "SELECT revision" in sql):
+                        release.set()
+                        other.result(timeout=10)
+                    return q(sql,*args)
+                self.assertFalse(spending.permits_dispatch(interleave,self.stamp,require_limit=True))
+                self.assertEqual(len(reads),1)
+            finally:
+                release.set()
+        view=self.view()
+        self.assertEqual((view["revision"],view["overruns"],view["calls"]),(revision,1,1))
+        self.assertEqual(self.post.call_count,1)

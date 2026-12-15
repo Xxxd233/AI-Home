@@ -79,13 +79,12 @@ def lock_policy(q):
                 ON CONFLICT(id) DO UPDATE SET id=1 RETURNING *""")[0]
 
 
-def report(q, stamp, policy=None):
-    if policy is None:
-        rows = q("SELECT * FROM house_budget WHERE id=1")
-        policy = rows[0] if rows else dict(daily_microusd=None,revision=0,updated=None,latest_day="")
-    limit = policy["daily_microusd"]
+def report(q, stamp, policy=None, *, require_policy=False):
+    # One statement snapshot for both policy and ledger on SQLite and PostgreSQL.
+    # Writers may supply the policy they already locked (including a day override).
     day, start, end = day_bounds(stamp)
-    row = q(f"""SELECT COUNT(*) AS calls,
+    row = q(f"""WITH totals AS (
+        SELECT COUNT(*) AS calls,
         COALESCE(SUM(charge_microusd),0) AS spent,
         COALESCE(SUM(CASE WHEN charge_microusd IS NULL THEN estimated_usd END),0) AS legacy,
         COALESCE(SUM(CASE WHEN {UNKNOWN_SQL} THEN reserved_microusd END),0) AS held,
@@ -93,8 +92,18 @@ def report(q, stamp, policy=None):
         COUNT(CASE WHEN {UNKNOWN_SQL} THEN 1 END) AS unpriced,
         COUNT(CASE WHEN {UNKNOWN_SQL} AND reserved_microusd IS NULL THEN 1 END) AS uncovered,
         COUNT(CASE WHEN charge_microusd>reserved_microusd THEN 1 END) AS overruns
-        FROM attempt WHERE created>=? AND created<? AND status NOT IN (?,?,?,?)""",
-        start, end, *SKIPPED)[0]
+        FROM attempt WHERE created>=? AND created<? AND status NOT IN (?,?,?,?)
+    )
+    SELECT totals.*, p.daily_microusd, p.revision, p.updated, p.latest_day
+    FROM totals LEFT JOIN house_budget AS p ON p.id=1""", start, end, *SKIPPED)[0]
+    if policy is None:
+        if row["revision"] is None:
+            if require_policy:
+                return None
+            policy = dict(daily_microusd=None, revision=0, updated=None, latest_day="")
+        else:
+            policy = row
+    limit = policy["daily_microusd"]
     # Legacy attempts only have dollar estimates, without integer reservations.
     legacy = Decimal(str(row["legacy"])) * 1000000
     spent = int(row["spent"]) + int(legacy.to_integral_value(rounding=ROUND_CEILING))
@@ -127,22 +136,20 @@ def report(q, stamp, policy=None):
 
 
 def permits_dispatch(q, stamp, *, require_limit):
-    """Final read under the job's existing locks. Never take a second hold.
+    """Authorize at the statement snapshot, with the existing hold included.
 
-    Re-read the revision after aggregation so a concurrent policy edit cannot
-    mix two policies. The last read is the authorization point. No policy lock
-    is acquired while the job locks are held.
+    No later read can mix that snapshot with a different policy or settlement.
+    Keep the same Decimal rounding as admission, without a second reservation.
     """
-    view = report(q, stamp)
+    view = report(q, stamp, require_policy=True)
+    if view is None:
+        return False
     limit = view["daily_microusd"]
     if limit is None:
-        if require_limit:
-            return False
-    elif (limit == 0 or view["clock_rollback"] or view["uncovered"] or view["overruns"]
-          or view["spent_microusd"] + view["held_microusd"] > limit):
-        return False
-    rows = q("SELECT revision FROM house_budget WHERE id=1")
-    return bool(rows) and rows[0]["revision"] == view["revision"]
+        return not require_limit
+    return (limit > 0 and not view["clock_rollback"] and not view["uncovered"]
+            and not view["overruns"]
+            and view["spent_microusd"] + view["held_microusd"] <= limit)
 
 
 def warn(q, view, stamp):

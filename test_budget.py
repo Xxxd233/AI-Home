@@ -410,3 +410,33 @@ class Autonomous(unittest.TestCase):
         self.post.assert_not_called()
         self.assertEqual(self.view()["initiative"]["calls_used"],0)
         self.assertEqual(self.view()["stages"],[])
+
+    def test_restored_zero_usage_retains_personal_hold(self):
+        self.opt_in()
+        r,key=self.queue()
+        with store.db() as q:
+            state=life.load(q,r,self.stamp)
+            self.assertIsNotNone(initiative.claim(q,r,state,self.stamp,key))
+            life.save(q,r,state)
+            q("""INSERT INTO attempt(resident,request_id,run_id,stage,status,created,input_tokens,
+                output_tokens,estimated_usd,charge_microusd)
+                VALUES(?,?,?,'initiative','ok',?,0,0,0,0)""",r,"initiative:"+key,key,self.stamp)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            secret="cd"*32
+            result=household.capture(folder,secret)
+            target=folder/"recovered.sqlite"
+            household.recover(folder/result["name"],secret,target)
+            for _ in range(2):
+                with store.db(sqlite_path=target) as q:
+                    state=life.load(q,r,self.stamp)
+                    budget.reconcile(q,r,state)
+                    life.save(q,r,state)
+                    view=budget.allowance(state,self.stamp)
+                    self.assertEqual((view["level"],view["held_microusd"],view["calls_used"]),
+                                     ("pending",2304,1))
+                    run=state["share_meter"]["runs"][0]
+                    self.assertEqual(run["status"],"unconfirmed")
+                    self.assertNotIn("amount_microusd",run)
+                    self.assertEqual(len(q("SELECT 1 FROM budget_notice WHERE target=? AND kind='unknown'",r)),1)
+        self.post.assert_not_called()
