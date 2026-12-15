@@ -89,3 +89,16 @@ class Growth(unittest.TestCase):
         for d in (10,14,18):
             self.say(d,"我喜欢绘画。  \n")
         self.assertEqual(self.views()[0]["topic"],"绘画")
+
+    def test_dream_does_not_mask_spoken_and_change_can_remove_evidence(self):
+        for d in (0,3,7):
+            self.say(d)
+        self.assertEqual(len(self.views()),1)
+        response=self.c.post(self.path+"/memory",json=dict(topic="自述·守信",kind="dream",
+            speaker="assistant",source="case0",excerpt="守信",fact="我梦到守信。"))
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(len(self.views()),1)
+        response=self.c.post(self.path+"/memory/revise",json=dict(topic="自述·守信",action="correct",
+            revision=1,expected_head=4,fact="我当时只是在举例。"))
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(self.views(),[])

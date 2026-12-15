@@ -16,16 +16,21 @@ def defaults():
 
 def evidence(q,r):
     # Only the latest, explicitly attributed first-person utterance can supply a hint.
-    rows=q("""SELECT m.source,m.fact,e.excerpt,t.question FROM memory m
-        JOIN turn t ON t.resident=m.resident AND t.request_id=m.source
-        JOIN memory_evidence e ON e.resident=m.resident AND e.topic=m.topic AND e.revision=m.revision
-        WHERE m.resident=? AND e.kind='spoken' AND e.speaker='assistant'
-        AND NOT EXISTS (SELECT 1 FROM memory newer WHERE newer.resident=m.resident
-            AND newer.topic=m.topic AND newer.revision>m.revision)
-        ORDER BY m.created DESC,m.topic LIMIT 24""",r)
+    from retrieval import candidates
+    rows=candidates(q,r,(None,None,False),spoken=True)
+    if not rows:
+        return {}
+    sources=[row["source"] for row in rows]
+    marks=",".join("?" for _ in sources)
+    turns={t["request_id"]:t for t in q(
+        f"SELECT request_id,question,answer FROM turn WHERE resident=? AND request_id IN ({marks})",
+        r,*sources)}
     result={}
     for row in rows:
-        if fictional(row["question"]):
+        turn=turns[row["source"]]
+        if fictional(turn["question"]) or turn["answer"].strip()!=row["excerpt"].strip():
+            continue
+        if row["fact"].strip()!=row["excerpt"].strip():
             continue
         match=re.fullmatch(r"我(?:最近)?(?:想|喜欢|想试试)(阅读|散步|绘画|听音乐|照料植物)[。！!]?",
                            row["excerpt"].strip())

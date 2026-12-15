@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Header
 from pydantic import BaseModel, Field
 from store import db,init,now
-from home_memory import Note, save_note, provenance, recall
+from home_memory import Revision, history as memory_history, revise, Note, save_note, provenance, recall
 from gateway import generate,Unconfirmed,Unavailable,providers,circuit
 
 def tick():
@@ -68,7 +68,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.5.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.5.3",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -113,6 +113,25 @@ def remember(r:str,x:Note):
         get(q,r)
         try:
             return save_note(q,r,x,now())
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+
+
+@app.get("/residents/{r}/memory/history")
+def memory_versions(r:str,topic:str,before:int|None=None):
+    with lock(r),db() as q:
+        get(q,r)
+        return memory_history(q,r,topic,before)
+
+
+@app.post("/residents/{r}/memory/revise")
+def revise_memory(r:str,x:Revision):
+    with lock(r),db() as q:
+        get(q,r)
+        try:
+            return revise(q,r,x,now())
+        except LookupError as exc:
+            raise HTTPException(409,str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
 
@@ -333,7 +352,11 @@ def relationship_history(r:str,before:int|None=None):
         rows=q("""SELECT source,ordinal,created,detail FROM relationship_log
                   WHERE resident=? AND ordinal<? ORDER BY ordinal DESC LIMIT 50""",
                r, before if before is not None else 2**63-1)
-        return [{**row,"detail":json.loads(row["detail"])} for row in rows]
+        result=[]
+        for row in rows:
+            detail=json.loads(row["detail"])
+            result.append({**row,"detail":detail,"changes":rel.changes(detail)})
+        return result
 
 
 def with_reminder(q,r,turn):

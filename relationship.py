@@ -135,3 +135,13 @@ def record(q,r,turn,event):
     q("INSERT INTO relationship_log VALUES(?,?,?,?,?,?,?,?,?)",r,turn["request_id"],
       turn["ordinal"],day,fingerprint,event.id if event else None,
       event.kind if event else "chat",stamp,json.dumps(detail,ensure_ascii=False))
+
+
+def changes(detail):
+    """Summarize recorded values without rescoring old events under newer rules."""
+    old,new=detail["before"],detail["after"]
+    delta={name:round(new[name]-old[name],2) for name in ("trust","rapport","familiarity")}
+    return dict(delta=delta,stage_changed=old["stage"]!=new["stage"],
+                summary_changed=old["version"]!=new["version"],
+                opened=[key for key in new["open"] if key not in old["open"]],
+                resolved=[key for key in old["open"] if key not in new["open"]])

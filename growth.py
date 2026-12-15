@@ -78,15 +78,17 @@ def derive(rows,today):
 
 def profile(q,r,state,stamp):
     today=life.local(stamp).date()
-    rows=q("""SELECT t.created,t.question,t.answer,m.source,e.excerpt FROM memory m
+    rows=q("""SELECT t.created,t.question,t.answer,m.source,e.excerpt,m.fact FROM memory m
         JOIN turn t ON t.resident=m.resident AND t.request_id=m.source
         JOIN memory_evidence e ON e.resident=m.resident AND e.topic=m.topic AND e.revision=m.revision
         WHERE m.resident=? AND e.kind='spoken' AND e.speaker='assistant'
         AND m.fact<>'' AND t.created BETWEEN ? AND ?
-        AND NOT EXISTS (SELECT 1 FROM memory z WHERE z.resident=m.resident AND z.topic=m.topic
-          AND z.revision>m.revision AND (z.fact='' OR z.source=m.source))
+        AND NOT EXISTS (SELECT 1 FROM memory z LEFT JOIN memory_evidence ze
+          ON ze.resident=z.resident AND ze.topic=z.topic AND ze.revision=z.revision
+          WHERE z.resident=m.resident AND z.topic=m.topic AND z.revision>m.revision
+          AND (z.fact='' OR (z.source=m.source AND COALESCE(ze.kind,'legacy')<>'dream')))
         ORDER BY t.created,t.ordinal""",r,stamp-(PERIOD+1)*86400000,stamp)
-    return dict(as_of=today.isoformat(),habits=habit_view(state,today),views=derive((row for row in rows if row["answer"].strip()==row["excerpt"].strip()),today))
+    return dict(as_of=today.isoformat(),habits=habit_view(state,today),views=derive((row for row in rows if row["answer"].strip()==row["excerpt"].strip()==row["fact"].strip()),today))
 
 
 def context(profile):

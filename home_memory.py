@@ -82,3 +82,86 @@ def provenance(q, resident, topic, revision):
 
 def recall(q,r,text,**options):
     return search(q,r,text,**options)
+
+
+class Revision(BaseModel):
+    """Manual edits keep the original speaker, excerpt, source and labels."""
+    model_config=ConfigDict(extra="forbid", str_strip_whitespace=True)
+    topic: str=Field(min_length=1,max_length=40)
+    expected_head: int=Field(gt=0,strict=True,le=2147483647)
+    revision: int=Field(gt=0,strict=True,le=2147483647)
+    action: Literal["correct","retire"]
+    fact: str|None=Field(default=None,max_length=320)
+
+
+def history(q,r,topic,before=None):
+    from retrieval import candidates
+    head=q("SELECT MAX(revision) AS n FROM memory WHERE resident=? AND topic=?",r,topic)[0]["n"]
+    current=candidates(q,r,(None,None,False),topic=topic)
+    active=current[0]["revision"] if current else None
+    # Compute replacement and retirement against the whole topic before paging.
+    rows=q("""WITH versions AS (
+        SELECT m.revision,m.fact,m.source,m.created,t.created AS event_ms,
+            e.speaker,e.excerpt,COALESCE(e.kind,'legacy') AS kind,f.rule_name,
+            MAX(CASE WHEN m.fact='' THEN m.revision END) OVER () AS retirement,
+            MAX(CASE WHEN m.fact<>'' AND COALESCE(e.kind,'legacy')<>'dream'
+                     THEN m.revision END) OVER (PARTITION BY m.source) AS newest
+        FROM memory m JOIN turn t ON t.resident=m.resident AND t.request_id=m.source
+        LEFT JOIN memory_evidence e ON e.resident=m.resident AND e.topic=m.topic AND e.revision=m.revision
+        LEFT JOIN formation f ON f.resident=m.resident AND f.source=m.source AND f.topic=m.topic
+             AND f.revision=m.revision AND f.action IN ('created','revised')
+        WHERE m.resident=? AND m.topic=?)
+        SELECT * FROM versions WHERE revision<? ORDER BY revision DESC LIMIT 51""",
+        r,topic,max(0,min(before,2147483648)) if before is not None else 2147483648)
+    page=rows[:50]
+    for row in page:
+        n=row["revision"]
+        newest=row.pop("newest")
+        cutoff=row.pop("retirement") or 0
+        if not row["fact"]:
+            status="retired"
+        elif n<cutoff:
+            status="withdrawn"
+        elif row["kind"]=="dream":
+            status="dream"
+        elif newest!=n:
+            status="corrected"
+            row["replaced_by"]=newest
+        else:
+            status="current" if n==active else "historical"
+        row["status"]=status
+    return dict(head=head,current=active,items=page,next_before=page[-1]["revision"] if len(rows)>50 else None)
+
+
+def revise(q,r,x,stamp):
+    if x.expected_head!=q("SELECT MAX(revision) AS n FROM memory WHERE resident=? AND topic=?",
+                          r,x.topic)[0]["n"]:
+        raise LookupError("记忆版本已变化，请刷新后再操作")
+    row=provenance(q,r,x.topic,x.revision)
+    if not row or not row["fact"] or row["kind"]=="dream":
+        raise ValueError("请选择一条有效的现实记忆")
+    if q("""SELECT 1 FROM memory m LEFT JOIN memory_evidence e
+          ON e.resident=m.resident AND e.topic=m.topic AND e.revision=m.revision
+          WHERE m.resident=? AND m.topic=? AND m.revision>? AND
+          (m.fact='' OR (m.source=? AND COALESCE(e.kind,'legacy')<>'dream'))""",
+          r,x.topic,x.revision,row["source"]):
+        raise LookupError("该记录已更正或撤回")
+    if x.action=="retire":
+        from retrieval import candidates
+        active=candidates(q,r,(None,None,False),topic=x.topic)
+        if x.fact is not None or not active or active[0]["revision"]!=x.revision:
+            raise ValueError("撤回整个主题须选择当前记录并省略 fact")
+        note=Note(topic=x.topic,source=row["source"],fact="")
+    else:
+        if not x.fact or x.fact==row["fact"]:
+            raise ValueError("请填写更正后的记忆")
+        labels=q("SELECT * FROM memory_labels WHERE resident=? AND topic=? AND revision=?",r,x.topic,x.revision)
+        attrs={}
+        if labels:
+            item=labels[0]
+            attrs=dict(people=json.loads(item["people"]),aliases=json.loads(item["aliases"]),
+                       event_key=item["event_key"],importance=item["importance"])
+        note=Note(topic=x.topic,source=row["source"],fact=x.fact,
+                  kind=None if row["kind"]=="legacy" else row["kind"],
+                  speaker=row["speaker"] or "user",excerpt=row["excerpt"] or "",**attrs)
+    return save_note(q,r,note,stamp)

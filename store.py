@@ -84,6 +84,8 @@ def init(*, sqlite_path=None):
         q(dreams.SCHEMA)
         q(reflection.SCHEMA)
         q(rooms.SCHEMA)
+        q("CREATE INDEX IF NOT EXISTS memory_retirements ON memory(resident,topic,revision) WHERE fact=''")
+        q("CREATE INDEX IF NOT EXISTS memory_sources ON memory(resident,topic,source,revision)")
         q("CREATE INDEX IF NOT EXISTS due_tasks ON promise(state,planned)")
         q("CREATE INDEX IF NOT EXISTS rel_day ON relationship_log(resident,day_key,fingerprint)")
         # Additive upgrade from 0.1. Keep prior usage records as legacy rows.

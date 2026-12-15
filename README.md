@@ -4,9 +4,23 @@
 
 > 本人纯小白，主要负责提想法、测试和复制报错，代码是请 GPT-6.3 Astra 大人帮忙弄的。欢迎通过 Issue 和 PR 一起改进。
 
-## v0.5.2 开发版
+## v0.5.3 开发版
 
 已有多居民对话、按主题检索的可修订记忆、只读记忆工具、模型回退和费用估算。暂未接入桌宠、手机应用和语义记忆。采用 Apache-2.0 协议。
+
+### 屋主查看与修订记忆
+
+以下接口需要主人令牌。查询与更正均在本地处理，不需要请求模型。模型的 recall 工具不会拿到完整的修订记录。
+
+- GET /residents/{id}/memory/history?topic=最喜欢的饮料 按修订号降序返回 50 条。next_before 非空时作为下一页的 before。head 为最近写入版本，current 为当前检索采用的版本。两者在补录旧事、修订旧事或写入梦境时可能不同。
+- 状态包括 current 当前、historical 历史、corrected 已更正、retired 撤回操作、withdrawn 已撤回和 dream 梦境。event_ms 为对话发生时间，created 为写入时间。rule_name 表示匹配的自动记录规则。excerpt 为原文证据，证据存在不保证对它的解读正确。
+- POST /residents/{id}/memory/revise 接受下方请求。expected_head 填查询结果的 head，revision 填要更正的版本。原对话、发言人、证据类型、引用和标签保留。更正旧来源不会覆盖后来的独立来源。版本过期或该来源已被替换时返回 409，请刷新后人工核对。此保护仅适用于新版修订接口，旧的 POST /memory 仍支持直接新增记录。
+- 整个主题撤回需传 action 为 retire、revision 为 current，省略 fact。撤回后常规检索排除原有记录，屋主仍可查历史与原文。聊天上下文中的最近消息和旧备份仍然保留。历史查询不提供永久删除。
+- GET /residents/{id}/relationship/history 的 changes 显示该轮熟悉、信任和默契的实际变化，以及新增或解决的分歧。仅读取已保存的前后状态，不重新计算旧事件。
+
+```json
+{"topic":"最喜欢的饮料","expected_head":2,"revision":1,"action":"correct","fact":"我记得对方当时最喜欢喝红茶。"}
+```
 
 ### 升级与重试说明
 

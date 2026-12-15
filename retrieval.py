@@ -71,11 +71,16 @@ def window(text, instant=None):
     return ms(start),ms(end),first
 
 
-def candidates(q, resident, bounds):
+def candidates(q, resident, bounds, *, topic=None, spoken=False):
     lo,hi,first = bounds
     dated = lo is not None
     params = [resident]
     date_filter = ""
+    topic_filter = ""
+    if topic is not None:
+        topic_filter = "AND m.topic=?"
+        params.append(topic)
+    output_filter = "AND kind='spoken' AND speaker='assistant' ORDER BY event_ms DESC,ordinal DESC,topic LIMIT 24" if spoken else ""
     if dated:
         date_filter = "AND t.created>=? AND t.created<?"
         params.extend([lo,hi])
@@ -84,7 +89,7 @@ def candidates(q, resident, bounds):
     direction = "ASC" if first else "DESC"
     return q(f"""WITH eligible AS (
       SELECT m.topic,m.revision,m.source,m.fact,t.created AS event_ms,t.ordinal,
-        COALESCE(e.kind,'legacy') AS kind,l.people,l.aliases,l.event_key,l.importance,
+        COALESCE(e.kind,'legacy') AS kind,e.speaker,e.excerpt,l.people,l.aliases,l.event_key,l.importance,
         ROW_NUMBER() OVER(PARTITION BY m.topic,m.source ORDER BY m.revision DESC) AS correction
       FROM memory m JOIN turn t ON t.resident=m.resident AND t.request_id=m.source
       LEFT JOIN memory_evidence e ON e.resident=m.resident AND e.topic=m.topic AND e.revision=m.revision
@@ -92,12 +97,12 @@ def candidates(q, resident, bounds):
       WHERE m.resident=? AND m.fact<>'' AND COALESCE(e.kind,'legacy')<>'dream'
         AND NOT EXISTS (SELECT 1 FROM memory z WHERE z.resident=m.resident
           AND z.topic=m.topic AND z.revision>m.revision AND z.fact='')
-        {date_filter}
+        {topic_filter} {date_filter}
     ), ranked AS (
       SELECT *,ROW_NUMBER() OVER(PARTITION BY topic ORDER BY
         event_ms {direction}, ordinal {direction}, revision DESC) AS pos
       FROM eligible WHERE correction=1
-    ) SELECT * FROM ranked WHERE pos=1""",*params)
+    ) SELECT * FROM ranked WHERE pos=1 {output_filter}""",*params)
 
 
 def match(key, query):
