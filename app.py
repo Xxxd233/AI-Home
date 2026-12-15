@@ -14,7 +14,7 @@ import dreams
 import interests
 import contact
 import life
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import snapshots
 import asyncio, logging, promises
 from typing import Literal
@@ -80,7 +80,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.7.0",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.7.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -704,6 +704,8 @@ def process_share(r,key):
 async def life_loop(stop,interval=60):
     slots=asyncio.Semaphore(2)
 
+    reviewing=None
+
     async def send(r,key):
         async with slots:
             if not stop.is_set():
@@ -720,6 +722,8 @@ async def life_loop(stop,interval=60):
                 try:
                     for job in await asyncio.to_thread(life_tick):
                         tasks.create_task(send(*job))
+                    if os.getenv("AUTO_REFLECTION")=="1" and (reviewing is None or reviewing.done()):
+                        reviewing=tasks.create_task(asyncio.to_thread(auto_review_tick,stop))
                 except Exception:
                     logging.exception("生活调度失败")
 
@@ -762,6 +766,9 @@ def life_config(r:str,changes:life.Settings):
                 contact.cancel(q,r)
             if not state.get("reflect") or not state["enabled"]:
                 reflection.stop(q,r)
+            elif not state["auto_reflect"] or not state["autonomy"]:
+                q("""UPDATE reflection SET status='interrupted' WHERE resident=? AND status='running'
+                     AND run_id LIKE 'auto-%'""",r)
             life.save(q,r,state)
         if invalidate:
             rooms.end_visit("settings",who=r)
@@ -880,7 +887,7 @@ def read_diary(r:str,woke:int):
 
 @app.get("/residents/{r}/schedule")
 def schedule_view(r:str):
-    with db() as q:
+    with rooms.guard,db() as q:
         get(q,r)
         stamp=now()
         tasks=q("""SELECT due,planned,slack FROM promise WHERE resident=? AND state='pending'
@@ -893,6 +900,7 @@ def schedule_view(r:str):
         if reviews:
             review=reviews[0]
             expiry=review["created"]+reflection.DAY
+            review["auto_blocked_by"]=auto_reason(q,r,stamp,review["created"])
             review.update(expires=expiry,blocked_by="已过期" if stamp>=expiry else reflection.blocker(q,r,stamp))
         return dict(at=stamp,reminders=tasks,protected_by=initiative.reservation(q,r,stamp),
                     reflection=review)
@@ -913,9 +921,50 @@ def reflections(r:str):
 
 @app.post("/residents/{r}/reflections/{source}/{action}")
 def decide_reflection(r:str,source:str,action:Literal["skip","run"]):
+    return run_review(r,source,action)
+
+
+def auto_review_tick(stop):
+    if os.getenv("AUTO_REFLECTION")!="1" or stop.is_set():
+        return
+    try:
+        with db() as q:
+            rows=q("""SELECT resident,source FROM reflection WHERE status='pending'
+                      AND created>? AND created<=? ORDER BY created,resident""",
+                   now()-reflection.DAY,now()-30*life.MINUTE)
+        for row in rows:
+            if stop.is_set():
+                return
+            try:
+                run_review(row["resident"],row["source"],"run",stop)
+            except HTTPException:
+                continue
+            except Exception:
+                logging.exception("自动反思中断")
+    except Exception:
+        logging.exception("自动反思调度失败")
+
+
+def auto_reason(q,r,stamp,created,*,check_budget=True):
+    if not rooms.alone(r) or (rooms.outing and r in rooms.outing.people):
+        return "正在会面"
+    return reflection.auto_blocker(q,r,stamp,created,check_budget=check_budget)
+
+
+def run_review(r,source,action,stop=None):
+    automatic=stop is not None
+    def room_guard():
+        return rooms.guard if automatic else nullcontext()
+
+    def eligible(q,stamp,*,check_budget=True):
+        if not automatic:
+            return reflection.available(q,r,stamp)
+        return not stop.is_set() and not auto_reason(
+            q,r,stamp,item["created"],check_budget=check_budget)
+
     lookup="""SELECT f.*,t.answer AS original,t.model FROM reflection f JOIN turn t
         ON t.resident=f.resident AND t.request_id=f.source WHERE f.resident=? AND f.source=?"""
-    with lock(r),db() as q:
+    with lock(r),room_guard(),db() as q:
         person=get(q,r)
         rows=q(lookup,r,source)
         if not rows:
@@ -926,36 +975,42 @@ def decide_reflection(r:str,source:str,action:Literal["skip","run"]):
             return reflection_view(q(lookup,r,source)[0])
         if item["status"]!="pending":
             return reflection_view(item)
-        if now()-item["created"]>=reflection.DAY:
+        stamp=now()
+        if stamp-item["created"]>=reflection.DAY:
             q("UPDATE reflection SET status='expired' WHERE resident=? AND source=?",r,source)
             return reflection_view(q(lookup,r,source)[0])
-        if not reflection.available(q,r,now()):
+        if not eligible(q,stamp):
+            if automatic:
+                return
             raise HTTPException(409,"现在不适合反思")
         try:
             reviewer,resident=reflection.routes(item["model"])
         except (ValueError,RuntimeError):
             raise HTTPException(409,"请配置独立提问线路和原居民线路") from None
-        item.update(run_id=uuid.uuid4().hex,persona=person["persona"])
+        item.update(run_id=("auto-" if automatic else "")+uuid.uuid4().hex,persona=person["persona"])
         q("UPDATE reflection SET status='running',run_id=? WHERE resident=? AND source=?",
           item["run_id"],r,source)
 
     # Do not hold the chat lock while waiting for either provider.
     def active():
-        with lock(r),db() as q:
+        with lock(r),room_guard(),db() as q:
             stamp=now()
             current=q(lookup,r,source)[0]
             return (current["status"]=="running" and current["run_id"]==item["run_id"]
                     and stamp-item["created"]<reflection.DAY
-                    and reflection.available(q,r,stamp)
-                    and spending.permits_dispatch(q,stamp,require_limit=False))
+                    and eligible(q,stamp)
+                    and (automatic or spending.permits_dispatch(q,stamp,require_limit=False)))
 
     try:
         status,questions,answer=reflection.process(r,item,reviewer,resident,active)
     except Exception:
         logging.exception("反思请求未完成")
         status,questions,answer="failed",[],None
-    with lock(r),db() as q:
-        if status=="answered" and (now()-item["created"]>=reflection.DAY or not reflection.available(q,r,now())):
+    with lock(r),room_guard(),db() as q:
+        stamp=now()
+        # A successful answer can exhaust the budget. No further call is needed.
+        if status=="answered" and (stamp-item["created"]>=reflection.DAY
+                                   or not eligible(q,stamp,check_budget=False)):
             status,answer="skipped",None
         q("""UPDATE reflection SET status=?,questions=?,answer=?
              WHERE resident=? AND source=? AND status='running' AND run_id=?""",

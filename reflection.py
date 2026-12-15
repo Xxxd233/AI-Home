@@ -4,6 +4,7 @@ import json
 import os
 
 import gateway
+import spending
 import life
 import relationship
 
@@ -123,3 +124,36 @@ def process(r,item,reviewer,resident,active):
         return "budget_blocked",questions,None
     except (ValueError,TypeError,gateway.Unavailable):
         return "failed",questions,None
+
+
+def auto_blocker(q,r,stamp,created,*,check_budget=True):
+    """Local checks only. Never pass mood, other tasks or dream text to a provider."""
+    if os.getenv("AUTO_REFLECTION")!="1":
+        return "服务器未开启"
+    s=life.load(q,r,stamp)
+    if not s.get("auto_reflect") or not s["autonomy"]:
+        return "居民未开启"
+    if stamp-created>=DAY:
+        return "已过期"
+    reason=blocker(q,r,stamp)
+    if reason:
+        return reason
+    if not 0<=stamp-s["last"]<=5*life.MINUTE:
+        return "等待生活状态更新"
+    if s["activity"] not in ("空闲","发呆"):
+        return "正在活动"
+    if s["energy"]<50 or s["load"]>=50 or s["sleepiness"]>=65:
+        return "需要休息"
+    if stamp-created<30*life.MINUTE or q(
+            "SELECT 1 FROM turn WHERE resident=? AND created>? LIMIT 1",r,stamp-30*life.MINUTE):
+        return "聊天后留白"
+    if s["share_draft"] or s["share_candidate"] or q(
+            "SELECT 1 FROM contact WHERE resident=? AND state IN ('pending','ready') LIMIT 1",r):
+        return "另有联系安排"
+    if s["dreams"]:
+        rows=q("SELECT detail FROM dream WHERE resident=? AND woke>? AND woke<=? ORDER BY woke DESC LIMIT 1",
+               r,stamp-60*life.MINUTE,stamp)
+        if rows and json.loads(rows[0]["detail"]).get("mood")=="着急":
+            return "醒后缓一缓"
+    if check_budget and not spending.permits_dispatch(q,stamp,require_limit=True):
+        return "全屋预算未开放"
