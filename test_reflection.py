@@ -119,5 +119,63 @@ class Reflection(unittest.TestCase):
     def test_recheck_after_answer(self):
         self.send(video_event="clip")
         self.post.side_effect=[test_core.ok("[0]"),test_core.ok("我喜欢结尾。")]
-        with patch("reflection.available",side_effect=[True,True,False]):
+        with patch("reflection.available",side_effect=[True,True,True,True,False]):
             self.assertEqual(self.decide().json()["status"],"skipped")
+
+    def test_schedule_priority_and_privacy(self):
+        self.send(video_event="clip")
+        now=self.clock.return_value
+        for name,slack in (("soft",30),("hard",0)):
+            plan=dict(id=name,body="私人事项",due=now+30000,slack=slack)
+            self.assertEqual(self.c.post(self.path+"/promises",json=plan).status_code,200)
+        view=self.c.get(self.path+"/schedule").json()
+        self.assertEqual(view["protected_by"],"严格提醒")
+        self.assertEqual(view["reflection"]["blocked_by"],"严格提醒")
+        self.assertEqual(sorted(x["deadline"]-now for x in view["reminders"]),[30000,60000])
+        self.assertNotIn("私人",str(view))
+        self.assertEqual(self.c.get("/residents/"+self.d+"/schedule").json()["reminders"],[])
+        self.assertEqual(self.decide().status_code,409)
+        self.assertEqual(self.post.call_count,1)
+
+    def test_chat_finishes_before_reviewer_returns(self):
+        self.send(video_event="clip")
+        def reply(*args,**kwargs):
+            self.post.side_effect=None
+            self.send("new")
+            return test_core.ok("[0]")
+        self.post.side_effect=reply
+        self.assertEqual(self.decide().json()["status"],"interrupted")
+        self.assertEqual(self.post.call_count,3)
+
+    def interrupt_at_dispatch(self,stage,interrupt):
+        self.send(video_event="clip")
+        self.post.return_value=test_core.ok("[0]")
+        generate=reflection.gateway.generate
+        def wrapped(*args,**kw):
+            if kw["phase"]==stage:
+                check=kw["before_send"]
+                def after_reservation():
+                    interrupt()
+                    return check()
+                kw["before_send"]=after_reservation
+            return generate(*args,**kw)
+        with patch("gateway.generate",side_effect=wrapped):
+            result=self.decide().json()
+        self.assertEqual(result["status"],"skipped")
+        self.assertIsNone(result["answer"])
+        with store.db() as q:
+            rows=q("SELECT status FROM attempt WHERE run_id=? AND stage=?",result["run_id"],stage)
+        self.assertEqual(rows,[dict(status="cancelled")])
+        self.assertEqual(self.post.call_count,1 if stage=="question" else 2)
+
+    def test_reminder_before_question_dispatch(self):
+        def interrupt():
+            plan=dict(id="timer",body="喝水",due=self.clock.return_value+30000)
+            self.assertEqual(self.c.post(self.path+"/promises",json=plan).status_code,200)
+        self.interrupt_at_dispatch("question",interrupt)
+        self.assertEqual(self.c.get(self.path+"/schedule").json()["protected_by"],"严格提醒")
+
+    def test_expiry_before_answer_dispatch(self):
+        def interrupt():
+            self.clock.return_value+=reflection.DAY
+        self.interrupt_at_dispatch("reflection",interrupt)

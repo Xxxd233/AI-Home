@@ -472,3 +472,24 @@ class Spending(unittest.TestCase):
         view=self.view()
         self.assertEqual((view["revision"],view["overruns"],view["calls"]),(revision,1,1))
         self.assertEqual(self.post.call_count,1)
+
+    def test_reflection_budget_revoked_after_reservation(self):
+        self.c.patch(self.path+"/life",json=dict(enabled=True,reflect=True))
+        self.c.post(self.path+"/chat",json=dict(request_id="video",text="看完了",video_event="one"))
+        neutral=dict(self.routes[0],key_env="Q_KEY",id="q",model="q")
+        self.cap(100000)
+        original=gateway.generate
+        def wrapped(*args,**kw):
+            check=kw["before_send"]
+            def revoke():
+                self.cap(0)
+                return check()
+            kw["before_send"]=revoke
+            return original(*args,**kw)
+        with patch.dict(os.environ,REFLECTION_PROVIDERS=json.dumps([neutral]),Q_KEY="mock"), \
+                patch("gateway.generate",side_effect=wrapped):
+            result=self.c.post(self.path+"/reflections/video/run").json()
+        self.assertEqual(result["status"],"skipped")
+        view=self.view()
+        self.assertEqual((view["daily_microusd"],view["held_microusd"],view["calls"]),(0,0,1))
+        self.assertEqual(self.post.call_count,1)

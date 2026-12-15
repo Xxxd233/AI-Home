@@ -59,12 +59,25 @@ def routes(model):
     return reviewer,resident
 
 
-def available(q,r,stamp):
+def blocker(q,r,stamp):
     s=life.load(q,r,stamp)
-    return (s["enabled"] and s.get("reflect",False) and not s["chatting"]
-            and s["activity"]!="睡眠" and s["energy"]>=30 and s["load"]<70
-            and 7<=life.local(stamp).hour<23 and not relationship.latest(q,r)["paused"]
-            and os.getenv("AUTO_MEMORY","1")=="1" and not initiative.reservation(q,r,stamp))
+    if not s["enabled"] or not s.get("reflect") or os.getenv("AUTO_MEMORY","1")!="1":
+        return "未开启"
+    if relationship.latest(q,r)["paused"]:
+        return "已暂停"
+    if s["chatting"]:
+        return "正在私聊"
+    reserved=initiative.reservation(q,r,stamp)
+    if reserved:
+        return reserved
+    if s["activity"]=="睡眠" or not 7<=life.local(stamp).hour<23:
+        return "休息时间"
+    if s["energy"]<30 or s["load"]>=70:
+        return "精力不足或负荷过高"
+
+
+def available(q,r,stamp):
+    return blocker(q,r,stamp) is None
 
 
 def select(content,pool):
@@ -84,7 +97,7 @@ def process(r,item,reviewer,resident,active):
         response,_,_=gateway.generate(r,"reflection:"+run_id,[
             dict(role="system",content=system),
             dict(role="user",content=json.dumps(data,ensure_ascii=False))],
-            run_id=run_id,only=route,phase=stage)
+            run_id=run_id,only=route,phase=stage,before_send=active)
         return response["content"].strip()
 
     questions=[]
@@ -104,6 +117,8 @@ def process(r,item,reviewer,resident,active):
         if not answer.startswith("我") or len(answer)>600:
             raise ValueError
         return "answered",questions,answer
+    except gateway.Cancelled:
+        return "skipped",questions,None
     except gateway.BudgetBlocked:
         return "budget_blocked",questions,None
     except (ValueError,TypeError,gateway.Unavailable):
