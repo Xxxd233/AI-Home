@@ -104,5 +104,7 @@ def process(r,item,reviewer,resident,active):
         if not answer.startswith("我") or len(answer)>600:
             raise ValueError
         return "answered",questions,answer
+    except gateway.BudgetBlocked:
+        return "budget_blocked",questions,None
     except (ValueError,TypeError,gateway.Unavailable):
         return "failed",questions,None

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+import spending
 from store import db, now
 
 SHARE_OUTPUT_TOKENS=128
@@ -20,6 +21,10 @@ class Unconfirmed(Exception):
 
 class Unavailable(Exception):
     pass
+
+
+class BudgetBlocked(Unavailable):
+    """No affordable route could complete the request."""
 
 
 def providers(variable="PROVIDERS"):
@@ -92,9 +97,10 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
     if phase:
         stage = phase
     routes = [only] if only else sorted(providers(),key=lambda p:p["id"]!=preferred)
+    blocked = None
     for seq,p in enumerate(routes,1):
         start = time.monotonic()
-        status, pin, pout, cost = "unconfigured", None, None, None
+        status, pin, pout, cost, charge = "unconfigured", None, None, None, None
         transient = False
         pending = False
         try:
@@ -111,9 +117,15 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                 body["tools"] = tools
             # Commit a durable marker before sending a potentially billable request.
             with db() as q:
-                q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,stage,seq)
-                  VALUES(?,?,?,?,?,?,?,?,?,?)""",resident,request_id,p["id"],p["model"],
-                  "pending",0,now(),run_id,stage,seq)
+                stamp=now()
+                reserved,reason=spending.admit(q,p,body,stamp)
+                status="budget_blocked" if reason else "pending"
+                q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,
+                  stage,seq,reserved_microusd) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                  resident,request_id,p["id"],p["model"],status,0,stamp,run_id,stage,seq,reserved)
+            if reason:
+                blocked=reason
+                continue
             pending=True
             response = httpx.post(p["base"].rstrip("/")+"/chat/completions",
                 headers={"Authorization":"Bearer "+key}, json=body,
@@ -128,11 +140,12 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             pin,pout=u.get("prompt_tokens"),u.get("completion_tokens")
             if type(pin)!=int or type(pout)!=int or not (0<=pin<2**31 and 0<=pout<2**31):
                 pin=pout=None
-            elif phase=="initiative" and not pin:
+            elif (phase=="initiative" or reserved is not None) and not pin:
                 # Some gateways send zero-filled placeholder usage on success.
                 pin=pout=None
             elif "usd_in" in p and "usd_out" in p:
                 cost=(pin*p["usd_in"]+pout*p["usd_out"])/1e6
+                charge=spending.price(p,pin,pout)
             choice=data["choices"][0]
             if choice.get("finish_reason")=="length":
                 status="truncated"
@@ -151,15 +164,21 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
         except (ValueError,KeyError,TypeError,IndexError,AttributeError):
             status="invalid_response"
         finally:
-            if status not in ("unconfigured","cooldown"):
+            if status not in spending.SKIPPED:
                 circuit.record(p["id"],transient)
             if pending:
                 try:
                     with db() as q:
-                        q("""UPDATE attempt SET status=?,ms=?,input_tokens=?,output_tokens=?,estimated_usd=?
-                             WHERE resident=? AND request_id=? AND run_id=? AND stage=? AND seq=?""",
-                          status,int(1000*(time.monotonic()-start)),pin,pout,cost,
+                        policy=spending.lock_policy(q)
+                        updated=q("""UPDATE attempt SET status=?,ms=?,input_tokens=?,output_tokens=?,
+                             estimated_usd=?,charge_microusd=?
+                             WHERE resident=? AND request_id=? AND run_id=? AND stage=? AND seq=?
+                             AND status='pending' RETURNING status""",
+                          status,int(1000*(time.monotonic()-start)),pin,pout,cost,charge,
                           resident,request_id,run_id,stage,seq)
+                        if len(updated)!=1:
+                            raise Unconfirmed
+                        spending.after_call(q,policy,stamp,cost is None)
                 except Exception as exc:
                     raise Unconfirmed from exc
             elif status in ("unconfigured","cooldown"):
@@ -167,4 +186,6 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                     q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,stage,seq)
                          VALUES(?,?,?,?,?,?,?,?,?,?)""",resident,request_id,p["id"],p["model"],
                       status,0,now(),run_id,stage,seq)
+    if blocked:
+        raise BudgetBlocked(blocked)
     raise Unavailable

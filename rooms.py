@@ -226,6 +226,9 @@ def exchange(x,initiator):
             except gateway.Unconfirmed:
                 status="unconfirmed"
                 break
+            except gateway.BudgetBlocked:
+                status="budget_blocked"
+                break
             except gateway.Unavailable:
                 status="failed"
                 break

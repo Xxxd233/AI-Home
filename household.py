@@ -14,7 +14,8 @@ import archive
 import snapshots
 import store
 
-TABLES = {**archive.TABLES, "room_request": "initiator,request_id"}
+V1_TABLES = {**archive.TABLES, "room_request": "initiator,request_id"}
+TABLES = {**V1_TABLES, "house_budget": "id", "budget_notice": "created,id"}
 BLOCK = 512 * 1024
 NAME = r"[0-9]{13}-[0-9a-f]{64}\.home"
 PART = r"[0-9a-f]{64}\.part"
@@ -55,8 +56,9 @@ def manifest(key, name, data):
     if not re.fullmatch(NAME,name) or archive.digest(data)!=name[14:-5]:
         raise ValueError("家庭清单校验失败")
     meta=json.loads(open_data(key,"household-v1",data))
-    if (meta["version"]!=1 or name[:13]!=str(meta["created"])
-            or set(meta["counts"])!=set(TABLES)
+    expected=V1_TABLES if meta["version"]==1 else TABLES
+    if (meta["version"] not in (1,2) or name[:13]!=str(meta["created"])
+            or set(meta["counts"])!=set(expected)
             or not all(re.fullmatch(PART,n) for n in meta["parts"])):
         raise ValueError("不支持的家庭清单")
     return meta
@@ -64,9 +66,9 @@ def manifest(key, name, data):
 
 def blocks(q, counts):
     for table,order in TABLES.items():
-        sort=order if table in ("resident","room_request") else "resident,"+order
+        sort=order if table in ("resident","room_request","house_budget","budget_notice") else "resident,"+order
         if table=="attempt":
-            sort+=",run_id,stage,provider,model,status,ms,input_tokens,output_tokens,estimated_usd"
+            sort+=",run_id,stage,provider,model,status,ms,input_tokens,output_tokens,estimated_usd,reserved_microusd,charge_microusd"
         data=bytearray()
         for row in q.stream(f"SELECT * FROM {table} ORDER BY {sort}"):
             line=archive.encode([table,row])+b"\n"
@@ -105,7 +107,7 @@ def capture(folder,key):
                 read_block(key,name,data)
                 snapshots.atomic_write(path,data)
                 written+=1
-        meta=dict(version=1,created=stamp,parts=parts,counts=counts)
+        meta=dict(version=2,created=stamp,parts=parts,counts=counts)
         data=seal(key,"household-v1",archive.encode(meta))
         name=f"{stamp}-{archive.digest(data)}.home"
         manifest(key,name,data)
@@ -125,13 +127,16 @@ def recover(source,key,target=None):
         path=Path(tmp)/"rebuild.sqlite"
         path.touch(mode=0o600)
         store.init(sqlite_path=path)
-        counts=dict.fromkeys(TABLES,0)
+        counts=dict.fromkeys(meta["counts"],0)
         with store.db(sqlite_path=path) as q:
-            columns={t:[c["name"] for c in q(f"PRAGMA table_info({t})")] for t in TABLES}
+            columns={t:[c["name"] for c in q(f"PRAGMA table_info({t})")] for t in counts}
             for name in meta["parts"]:
                 raw=read_block(key,name,(source.parent/name).read_bytes())
                 for line in raw.splitlines():
                     table,row=json.loads(line)
+                    if table=="attempt" and meta["version"]==1:
+                        row.setdefault("reserved_microusd",None)
+                        row.setdefault("charge_microusd",None)
                     if table not in columns or set(row)!=set(columns[table]):
                         raise ValueError("数据结构不匹配")
                     fields=columns[table]

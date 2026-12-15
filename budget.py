@@ -3,13 +3,13 @@
 The reservation is part of the life snapshot. Commit it under the resident lock
 BEFORE calling the gateway. An uncertain call keeps its reservation for the day.
 """
-from datetime import timedelta
-from decimal import Decimal, ROUND_CEILING
 import os
 import re
 
 import gateway
 import life
+import spending
+from spending import price
 
 INPUT_ALLOWANCE = 2048
 SPEND_QUERY = re.compile(
@@ -17,12 +17,6 @@ SPEND_QUERY = re.compile(
     r"(?:花了多少|花费|消耗了多少|多少钱|费用|预算|账单|余额)"
     r"|^(?:查账|今日账单|今天的账单)[？?。！!]*$"
 )
-
-
-def price(route, inputs, outputs):
-    # USD per million tokens is also micro-USD per token. Round up per call.
-    amount = inputs * Decimal(str(route["usd_in"])) + outputs * Decimal(str(route["usd_out"]))
-    return int(amount.to_integral_value(rounding=ROUND_CEILING))
 
 
 def dedicated_route():
@@ -108,35 +102,57 @@ def reserve(s, stamp, key):
     return route, None
 
 
+def warn_resident(q, r, s, stamp):
+    view = allowance(s, stamp)
+    kind = view["level"]
+    if kind == "normal":
+        _, cost, _ = check(view)
+        if cost and cost > view["remaining_microusd"]:
+            kind = "insufficient"
+    if kind in spending.REASONS:
+        spending.notice(q, r, view["day"], kind, stamp, view["remaining_microusd"])
+
+
 def settle(q, r, s, key, route):
     """Reconcile even a discarded draft. Never take usage or price from generated text."""
     ledger = s.get("share_meter", {})
     run = next((x for x in ledger.get("runs", []) if x["id"] == key), None)
     if not run or run["status"] != "reserved":
         return
-    rows = q("""SELECT input_tokens,output_tokens FROM attempt
+    rows = q("""SELECT status,input_tokens,output_tokens FROM attempt
         WHERE resident=? AND request_id=? AND run_id=? AND stage='initiative'""",
         r, "initiative:" + key, key)
+    if len(rows) == 1 and rows[0]["status"] in spending.SKIPPED:
+        # The outer guard can decline after the resident has already reserved.
+        ledger["runs"].remove(run)
+        if s.get("share_attempt_at") == run["at"]:
+            s["share_attempt_at"] = max((x["at"] for x in ledger["runs"]), default=None)
+        return rows[0]["status"]
     if len(rows) != 1 or rows[0]["input_tokens"] is None or rows[0]["output_tokens"] is None:
         run["status"] = "unconfirmed"
+        spending.notice(q, r, ledger["day"], "unknown", run["at"],
+                        allowance(s, run["at"])["remaining_microusd"])
         return
     row = rows[0]
     amount = price(route, row["input_tokens"], row["output_tokens"])
     status = "overrun" if amount > run["reserved_microusd"] else "estimated"
     run.update(status=status, amount_microusd=amount)
     s["autonomous_cost"] = round(s["autonomous_cost"] + amount / 1e6, 6)
+    if status == "overrun":
+        spending.notice(q, r, ledger["day"], status, run["at"],
+                        allowance(s, run["at"])["remaining_microusd"])
+    else:
+        warn_resident(q, r, s, run["at"])
 
 
 def report(q, r, s, stamp):
-    start = life.local(stamp).replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
+    day, start, end = spending.day_bounds(stamp)
     rows = q("""SELECT COALESCE(stage,'legacy') AS stage, COUNT(*) AS calls,
         COUNT(*)-COUNT(estimated_usd) AS unpriced, COALESCE(SUM(estimated_usd),0) AS known_usd
         FROM attempt WHERE resident=? AND created>=? AND created<?
-        AND status NOT IN ('cooldown','unconfigured')
+        AND status NOT IN (?,?,?)
         GROUP BY COALESCE(stage,'legacy') ORDER BY stage""",
-        r, int(start.timestamp()*1000), int(end.timestamp()*1000))
-    day = start.date().isoformat()
+        r, start, end, *spending.SKIPPED)
     view = allowance(s, stamp)
     _, required, reason = check(view)
     view.update(required_microusd=required, can_reserve=reason is None, blocked_by=reason)

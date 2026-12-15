@@ -1,4 +1,5 @@
 import budget
+import spending
 import initiative
 import household
 import re
@@ -23,7 +24,7 @@ from fastapi import FastAPI, Depends, HTTPException, Header
 from pydantic import BaseModel, Field
 from store import db,init,now
 from home_memory import Revision, history as memory_history, revise, Note, save_note, provenance, recall
-from gateway import generate,Unconfirmed,Unavailable,providers,circuit
+from gateway import generate,Unconfirmed,Unavailable,BudgetBlocked,providers,circuit
 
 def tick():
     with db() as q:
@@ -51,6 +52,7 @@ async def lifespan(app):
     rooms.reset()
     with db() as q:
         q("UPDATE reflection SET status='interrupted' WHERE status='running'")
+        spending.resume(q,now())
     tick()
     stop=asyncio.Event()
     life_tick(restart=True)
@@ -70,7 +72,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.6.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.6.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -283,6 +285,8 @@ def chat(r:str,x:Chat):
         except Unconfirmed:
             logging.exception("模型调用记账待核对")
             raise HTTPException(409,"调用结果待核对，请先检查调用记录，避免重复计费") from None
+        except BudgetBlocked as exc:
+            raise HTTPException(409,"全屋预算限制。"+spending.REASONS[str(exc)]) from None
         except Unavailable:
             raise HTTPException(503,"No available provider")
         choice=contact.parse(msg["content"],allowed) if autonomous else ("reply",msg["content"],None,None)
@@ -336,7 +340,7 @@ def trace(r:str, request_id:str):
         rows=q("""SELECT * FROM attempt WHERE resident=? AND request_id=?
           ORDER BY created,run_id,CASE WHEN stage='chat' THEN 0 ELSE 1 END,seq""",r,request_id)
         turns=q("SELECT model FROM turn WHERE resident=? AND request_id=?",r,request_id)
-    actual=[a for a in rows if a["status"] not in ("cooldown","unconfigured")]
+    actual=[a for a in rows if a["status"] not in spending.SKIPPED]
     return {"final_model":turns[0]["model"] if turns else None,
             "attempts":rows,"provider_ms":sum(a["ms"] for a in actual),
             "known_usd":sum(a["estimated_usd"] or 0 for a in actual),
@@ -473,6 +477,38 @@ def snapshot_download(r:str,name:str):
     raise HTTPException(404)
 
 
+@app.get("/household/budget")
+def house_budget():
+    with db() as q:
+        return spending.report(q,now())
+
+
+@app.put("/household/budget")
+def set_house_budget(change:spending.Policy):
+    with db() as q:
+        view=spending.configure(q,change,now())
+        if view is None:
+            raise HTTPException(409,"全屋预算已在其他设备上修改，请先刷新")
+        return view
+
+
+@app.get("/household/alerts")
+def budget_alerts():
+    with db() as q:
+        return [spending.display(row) for row in q("""SELECT * FROM budget_notice
+                WHERE acknowledged IS NULL ORDER BY created DESC,id DESC LIMIT 30""")]
+
+
+@app.post("/household/alerts/{key}/ack")
+def read_budget_alert(key:str):
+    with db() as q:
+        rows=q("""UPDATE budget_notice SET acknowledged=COALESCE(acknowledged,?)
+                  WHERE id=? RETURNING *""",now(),key)
+        if not rows:
+            raise HTTPException(404)
+        return spending.display(rows[0])
+
+
 @app.get("/household/backups")
 def family_versions():
     return household.versions(household.root())
@@ -540,6 +576,9 @@ def process_share(r,key):
     try:
         message,_,_=generate(r,"initiative:"+key,messages,run_id=key,only=route,phase="initiative")
         body=message["content"].strip()
+    except BudgetBlocked:
+        # Resident reservation is released by settle when no HTTP request was sent.
+        pass
     except (Unavailable,Unconfirmed):
         logging.warning("自主分享请求失败或记账待核对 %s",r)
     finally:
@@ -596,6 +635,7 @@ def life_config(r:str,changes:life.Settings):
         stamp=now()
         state=life.load(q,r,stamp)
         life.configure(state,changes,stamp)
+        budget.warn_resident(q,r,state,stamp)
         if not state["enabled"] or not state.get("autonomy",True):
             contact.cancel(q,r)
         if not state.get("reflect") or not state["enabled"]:

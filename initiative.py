@@ -132,13 +132,15 @@ def claim(q,r,s,stamp,key):
 
 
 def finish(q,r,s,stamp,key,route,body):
-    budget.settle(q,r,s,key,route)
+    skipped=budget.settle(q,r,s,key,route)
     draft=s.get("share_draft")
     if not draft or draft["id"]!=key:
         note(s,stamp,"分享","草稿已取消，丢弃晚到结果")
         return
     s["share_draft"]=None
-    if not valid_draft(q,r,s,draft,stamp):
+    if skipped=="budget_blocked":
+        note(s,stamp,"分享","全屋预算限制，已退回留言额度")
+    elif not valid_draft(q,r,s,draft,stamp):
         note(s,stamp,"分享","状态变化，丢弃晚到结果")
     elif body=="SKIP":
         note(s,stamp,"分享","自己决定不发")

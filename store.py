@@ -70,8 +70,9 @@ def db(*, sqlite_path=None):
 def init(*, sqlite_path=None):
     import rooms
     import reflection
+    import spending
     with db(sqlite_path=sqlite_path) as q:
-        for sql in DDL.split(";"):
+        for sql in (DDL + spending.SCHEMA).split(";"):
             if sql.strip():
                 q(sql)
         q(SCHEMA)
@@ -94,9 +95,11 @@ def init(*, sqlite_path=None):
                 "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='attempt'")}
         else:
             columns={x["name"] for x in q("PRAGMA table_info(attempt)")}
-        for k,t in (("run_id","TEXT"),("stage","TEXT"),("seq","INTEGER")):
+        for k,t in (("run_id","TEXT"),("stage","TEXT"),("seq","INTEGER"),
+                    ("reserved_microusd","BIGINT"),("charge_microusd","BIGINT")):
             if k not in columns:
                 q(f"ALTER TABLE attempt ADD COLUMN {k} {t}")
         q("CREATE INDEX IF NOT EXISTS attempt_history ON attempt(resident,request_id,created)")
+        q("CREATE INDEX IF NOT EXISTS house_day ON attempt(created)")
         q("CREATE INDEX IF NOT EXISTS attempt_day ON attempt(resident,created)")
         q("CREATE INDEX IF NOT EXISTS recent_turns ON turn(resident,created)")

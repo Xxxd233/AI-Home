@@ -43,6 +43,10 @@ def worker(days):
     from types import SimpleNamespace
     import httpx
     import app
+    import spending
+    import archive
+    import io
+    from zipfile import ZipFile
     import initiative
     import life
     import growth
@@ -222,6 +226,30 @@ def worker(days):
     check(not app.resident_budget(b)["initiative"]["can_reserve"] and
           app.resident_budget(a)["initiative"]["calls_used"]==0 and len(app.inbox(b))==1,
           "重启保留预算和未读状态，两位居民独立记账")
+    # At the end of the same fictional day, pause every billable action.
+    app.set_house_budget(spending.Policy(expected_revision=0,daily_microusd=0))
+    for i in range(2):
+        try:
+            say("blocked"+str(i),"还有额度吗")
+        except app.HTTPException as exc:
+            if exc.status_code!=409:
+                raise
+        else:
+            raise RuntimeError("全屋预算未拦截请求")
+    alerts=[x for x in app.budget_alerts() if x["scope"]=="household"]
+    check(calls==baseline+2 and len(alerts)==1 and alerts[0]["kind"]=="exhausted",
+          "全屋预算为零，模型停用，屋主只收到一条同级提醒")
+    app.read_budget_alert(alerts[0]["id"])
+    app.init()
+    check(not any(x["scope"]=="household" for x in app.budget_alerts())
+          and app.house_budget()["daily_microusd"]==0,
+          "重启后全屋限额依然生效，已读提醒不会重复出现")
+    app.plan_reminder(a,app.promises.Plan(id="free",body="模拟提醒",due=stamp+life.MINUTE))
+    stamp+=life.MINUTE
+    app.tick()
+    with ZipFile(io.BytesIO(archive.export(a))) as backup:
+        check(backup.testzip() is None and app.inbox(a)[0]["id"]=="free" and calls==baseline+2,
+              "预算耗尽后仍可投递提醒并导出备份")
     return {"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 

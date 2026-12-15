@@ -92,7 +92,7 @@ def _pack(r,data,txt):
                     checksum.update(block)
                     dest.write(block)
             hashes[name]=checksum.hexdigest()
-        meta=dict(version=7,resident=r,counts=counts,created=store.now(),sha256=hashes)
+        meta=dict(version=8,resident=r,counts=counts,created=store.now(),sha256=hashes)
         z.writestr("manifest.json",encode(meta))
     return buf.getvalue()
 
@@ -105,7 +105,7 @@ def restore(source,target):
             raise ValueError("文件清单或体积异常")
         meta=json.loads(z.read("manifest.json"))
         r=meta["resident"]
-        if meta["version"] not in (1,2,3,4,5,6,7) or not re.fullmatch("[a-z0-9_-]{1,40}",r):
+        if meta["version"] not in (1,2,3,4,5,6,7,8) or not re.fullmatch("[a-z0-9_-]{1,40}",r):
             raise ValueError("备份版本或居民编号异常")
         hashes={}
         for name in ("memory.txt","restore.jsonl"):
@@ -141,6 +141,9 @@ def _restore(rows,target,r,meta):
             columns={t:[c["name"] for c in q(f"PRAGMA table_info({t})")] for t in TABLES}
             for line in rows:
                 table,row=json.loads(line)
+                if table=="attempt" and meta["version"]<8:
+                    row.setdefault("reserved_microusd",None)
+                    row.setdefault("charge_microusd",None)
                 if table not in columns or set(row)!=set(columns[table]):
                     raise ValueError("字段不匹配")
                 if row["id" if table=="resident" else "resident"]!=r:
