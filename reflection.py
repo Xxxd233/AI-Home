@@ -5,6 +5,7 @@ import os
 
 import gateway
 import spending
+import dreams
 import life
 import relationship
 
@@ -151,9 +152,8 @@ def auto_blocker(q,r,stamp,created,*,check_budget=True):
             "SELECT 1 FROM contact WHERE resident=? AND state IN ('pending','ready') LIMIT 1",r):
         return "另有联系安排"
     if s["dreams"]:
-        rows=q("SELECT detail FROM dream WHERE resident=? AND woke>? AND woke<=? ORDER BY woke DESC LIMIT 1",
-               r,stamp-60*life.MINUTE,stamp)
-        if rows and json.loads(rows[0]["detail"]).get("mood")=="着急":
+        feeling=dreams.afterglow(q,r,stamp)
+        if feeling and feeling["mood"]=="着急":
             return "醒后缓一缓"
     if check_budget and not spending.permits_dispatch(q,stamp,require_limit=True):
         return "全屋预算未开放"

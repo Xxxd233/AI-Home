@@ -189,6 +189,15 @@ def worker(days):
     episodes=routine.get("_awakenings",[])
     check(len(episodes)<=days and all(d["episode"]["minutes"]>=30 for _,d in episodes),
           "短睡眠不生成梦境，醒来后按次统计")
+    import dreams
+    def fades(woke,detail):
+        row=dict(woke=woke,detail=json.dumps(detail),written=None)
+        views=[dreams.view(row,woke+h*dreams.HOUR) for h in (0,6,24,168,720)]
+        return ([v["phase"] for v in views]==["fresh","fragment","day","distant","distant"]
+                and all(v["text"].startswith("我") for v in views)
+                and views[-1]["text"]==detail["distant"] and detail["mood"] in views[-1]["text"]
+                and views[-1]["inspiration"] is None)
+    check(all(fades(woke,d) for woke,d in episodes),"逐梦检查四阶段回忆，一个月后只剩主题和当时的心情")
     habits=growth.habit_view(routine,life.local(routine["last"]).date())
     check(len(routine["completed_days"])<=180 and (days<180 or bool(habits)),
           "生活习惯按日期统计，保留不超过 180 个活动日")

@@ -2,7 +2,8 @@
 import hashlib
 import json
 
-DAY=86400000
+HOUR=3600000
+DAY=24*HOUR
 SCHEMA="""CREATE TABLE IF NOT EXISTS dream(
  resident TEXT NOT NULL REFERENCES resident(id), woke BIGINT NOT NULL,
  detail TEXT NOT NULL, diary TEXT, written BIGINT, PRIMARY KEY(resident,woke))"""
@@ -63,27 +64,72 @@ def flush(q,r,s):
             ON CONFLICT(resident,woke) DO NOTHING""",r,woke,json.dumps(detail,ensure_ascii=False),diary,woke if diary else None)
 
 
+def afterglow(q,r,stamp):
+    """Only the latest awakening can affect the present. Reads never refresh it."""
+    rows=q("SELECT woke,detail FROM dream WHERE resident=? AND woke<=? ORDER BY woke DESC LIMIT 1",
+           r,stamp)
+    if not rows or not 0<=stamp-rows[0]["woke"]<HOUR:
+        return None
+    woke=rows[0]["woke"]
+    item=json.loads(rows[0]["detail"])
+    mood=item["mood"]
+    duration=HOUR if mood=="着急" else HOUR//2
+    age=stamp-woke
+    if age>=duration:
+        return None
+    feelings={"着急":("我醒了还有点着急。","我已经慢慢缓过来了。"),
+              "好奇":("我还挺想知道后来怎么样了。","我还有一点好奇。"),
+              "安心":("我醒来心里还挺踏实的。","我心里还留着一点安宁。")}
+    if mood not in feelings:
+        return None
+    fading=age>=duration//2
+    return dict(woke=woke,mood=mood,until=woke+duration,
+                strength="fading" if fading else "recent",text=feelings[mood][int(fading)])
+
+
 def view(row,stamp):
     item=json.loads(row["detail"])
     age=max(0,stamp-row["woke"])
     phase="fresh" if age<DAY else "day" if age<7*DAY else "distant"
-    return dict(kind="dream",intensity=item["episode"]["score"],woke=row["woke"],phase=phase,text=item[phase],
+    text=item[phase]
+    if 6*HOUR<=age<DAY:
+        # Existing scenes keep their sensory cue in the second sentence.
+        scene,separator,_=item["fresh"].partition("。")
+        text=scene+"。我记不清别的细节了，当时挺"+item["mood"]+"的。" if separator else item["day"]
+        phase="fragment"
+    return dict(kind="dream",intensity=item["episode"]["score"],woke=row["woke"],phase=phase,text=text,
                 mood=item["mood"],written=row["written"],
                 inspiration=item["inspiration"] if age<DAY else None)
 
 
 def write(q,r,woke,stamp):
     rows=q("SELECT * FROM dream WHERE resident=? AND woke=?",r,woke)
-    if not rows:
+    if not rows or woke>stamp:
         return None
     text=view(rows[0],stamp)["text"]
     q("""UPDATE dream SET diary=?,written=? WHERE resident=? AND woke=? AND diary IS NULL""",
       text,stamp,r,woke)
-    return read(q,r,woke)
+    return read(q,r,woke,stamp)
 
 
-def read(q,r,woke):
+def read(q,r,woke,stamp=None):
     rows=q("SELECT diary,written FROM dream WHERE resident=? AND woke=? AND diary IS NOT NULL",r,woke)
-    if rows:
+    if rows and (stamp is None or woke<=stamp and rows[0]["written"] is not None and rows[0]["written"]<=stamp):
         return dict(kind="dream_diary",written=rows[0]["written"],
                     text="我翻了自己的梦境日记，读到这样一段话：“"+rows[0]["diary"]+"”")
+
+
+def tell(q,r,stamp,woke,source):
+    """Read exactly one source. A missing journal never falls back to a dream."""
+    if woke is None:
+        rows=q("SELECT * FROM dream WHERE resident=? AND woke<=? ORDER BY woke DESC LIMIT 1",r,stamp)
+    else:
+        rows=q("SELECT * FROM dream WHERE resident=? AND woke=? AND woke<=?",r,woke,stamp)
+    if not rows:
+        return None
+    row=rows[0]
+    if source=="diary":
+        entry=read(q,r,row["woke"],stamp)
+        return dict(**entry,woke=row["woke"]) if entry else None
+    memory=view(row,stamp)
+    return {k:memory[k] for k in ("kind","woke","text","phase","mood")}

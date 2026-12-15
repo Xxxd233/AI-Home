@@ -30,4 +30,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -X utf8 -m unittest -v test_simulate test_snapshots test_archive test_household test_initiative test_budget test_spending test_homecoming test_rooms test_social test_peer_memory test_relationship test_auto_review test_reflection
+      - run: python -X utf8 -m unittest -v test_simulate test_snapshots test_archive test_household test_initiative test_budget test_spending test_homecoming test_rooms test_social test_peer_memory test_relationship test_auto_review test_reflection test_dreams

@@ -21,13 +21,14 @@ class Simulation(unittest.TestCase):
                 self.assertEqual(os.environ["DATABASE_URL"],"invalid")
             self.assertEqual(sentinel.read_bytes(),b"unchanged")
             self.assertEqual(list(Path(root).iterdir()),[sentinel])
-        self.assertEqual(len(first["通过"]),33)
+        self.assertEqual(len(first["通过"]),34)
         self.assertEqual(len(first["串门实录"]),2)
         self.assertEqual(first["摘要更新次数"],4)
 
     def test_year(self):
         report=simulate(365)
         self.assertEqual(report["模拟天数"],365)
+        self.assertGreater(report["梦境数量"],0)
         self.assertEqual(report["摘要更新次数"],4)
         self.assertEqual([row[0] for row in report["关系阶段记录"]],[1,2,4])
 

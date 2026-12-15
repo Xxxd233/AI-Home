@@ -97,3 +97,64 @@ class Recollection(unittest.TestCase):
             archive.restore(io.BytesIO(archive.export(self.f)),target)
             with store.db(sqlite_path=target) as q:
                 self.assertEqual(dreams.read(q,self.f,2400000),saved)
+
+    def test_tell_source_and_forgetting(self):
+        url=self.url+"/tell"
+        self.assertEqual(self.c.get(url+"?source=diary").status_code,404)
+        self.assertEqual(self.c.get(url+"?source=real").status_code,422)
+        self.assertEqual(self.c.get(url.replace(self.f,self.d)).status_code,404)
+        self.c.post(self.diary)
+        with patch("gateway.httpx.post") as post:
+            for hours,phase in [(0,"fresh"),(6,"fragment"),(24,"day"),(168,"distant"),(720,"distant")]:
+                self.clock.return_value=2400000+hours*dreams.HOUR
+                data=self.c.get(url).json()
+                self.assertEqual(data["story"]["phase"],phase)
+                self.assertEqual(data["story"]["kind"],"dream")
+                self.assertTrue(data["story"]["text"].startswith("我"))
+                self.assertEqual("喊我" in data["story"]["text"],hours==0)
+            journal=self.c.get(url+"?source=diary").json()
+            self.assertEqual(journal["story"]["kind"],"dream_diary")
+            self.assertIn("喊我",journal["story"]["text"])
+            self.assertIsNone(journal["feeling_now"])
+            self.assertEqual(self.c.get(url).json(),data)
+            post.assert_not_called()
+        with store.db() as q:
+            for table in ("turn","memory","promise","attempt","relationship_log"):
+                self.assertFalse(q("SELECT 1 FROM "+table+" WHERE resident=?",self.f))
+
+    def test_emotional_decay_and_disable(self):
+        url=self.url+"/tell"
+        self.assertIsNone(self.c.get(url).json()["feeling_now"])
+        self.c.patch(self.path+"/life",json=dict(enabled=True))
+        for minutes,strength in [(0,"recent"),(29,"recent"),(30,"fading"),(59,"fading")]:
+            self.clock.return_value=2400000+minutes*60000
+            feeling=self.c.get(url).json()["feeling_now"]
+            self.assertEqual(feeling["strength"],strength)
+            self.assertEqual(feeling["until"],2400000+dreams.HOUR)
+        self.c.patch(self.path+"/life",json=dict(dreams=False))
+        self.assertIsNone(self.c.get(url).json()["feeling_now"])
+        self.c.patch(self.path+"/life",json=dict(dreams=True))
+        self.clock.return_value=2400000+dreams.HOUR
+        data=self.c.get(url).json()
+        self.assertIsNone(data["feeling_now"])
+        self.assertEqual(data["story"]["mood"],"着急")
+
+    def test_latest_only_and_future_hidden(self):
+        url=self.url+"/tell"
+        self.clock.return_value=2399999
+        self.assertEqual(self.c.get(self.url).json(),[])
+        self.assertEqual(self.c.get(url+"?woke=2400000").status_code,404)
+        self.assertEqual(self.c.post(self.diary).status_code,404)
+        self.clock.return_value=2400000
+        self.c.patch(self.path+"/life",json=dict(enabled=True))
+        state=night("fixture")
+        _,detail=state["_awakenings"][0]
+        detail["mood"]="好奇"
+        state["_awakenings"]=[(2460000,detail)]
+        with store.db() as q:
+            dreams.flush(q,self.f,state)
+        self.clock.return_value=2460000
+        self.assertIsNone(self.c.get(url+"?woke=2400000").json()["feeling_now"])
+        self.assertEqual(self.c.get(url).json()["feeling_now"]["mood"],"好奇")
+        self.clock.return_value+=dreams.HOUR//2
+        self.assertIsNone(self.c.get(url).json()["feeling_now"])
