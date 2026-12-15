@@ -48,6 +48,7 @@ def worker(days):
     import io
     from zipfile import ZipFile
     import initiative
+    import homecoming
     import life
     import growth
     import gateway
@@ -159,7 +160,7 @@ def worker(days):
     check(not app.list_reminders(a) and len(app.list_reminders(a,"read"))==1,"已确认提醒不重发")
     # Advance the same minute-scale engine separately from the sparse chat fixtures.
     routine=life.initial(start)
-    life.configure(routine,life.Settings(enabled=True,hunger=True),start)
+    life.configure(routine,life.Settings(enabled=True,hunger=True,homecoming=True),start)
     routine["share_daily"]=True
     deliveries=[]
     baseline=calls
@@ -196,6 +197,19 @@ def worker(days):
     check(bool(deliveries) and calls==baseline and len({m["day"] for m in deliveries})==len(deliveries)
           and all(7<=life.local(m["queued"]).hour<23 for m in deliveries),
           "主动分享遵守静默期、每日限额和七天冷却，不增加模型请求")
+    end=routine["last"]
+    check(len(routine["away"]["completed"])<=5 and routine["away"]["simulated_ms"]==end-start,
+          "长期未聊天仍按分钟生活，近况只保留五类活动计数")
+    routine.update(homecoming.arrival(routine,end))
+    recap=routine["recap"]
+    check(0<len(recap["highlights"])<=2 and recap["text"].startswith("我") and
+          not recap["gap_ms"] and calls==baseline,"回家近况来自完成的模拟活动，没有额外模型调用")
+    resumed=end+2*1440*life.MINUTE
+    life.advance(routine,resumed,restart=True)
+    routine.update(homecoming.arrival(routine,resumed))
+    gap=routine["recap"]
+    check(gap["gap_ms"]==resumed-end and not gap["simulated_ms"] and not gap["text"]
+          and not gap["highlights"],"停机两天只记录中断时间，不补写活动")
     # Exercise only the isolated gateway mock. Never inherit credentials from the host.
     os.environ.update(INITIATIVE_KEY="fixture",INITIATIVE_PROVIDERS=json.dumps([
         dict(id="notes",base="https://notes.invalid/v1",model="mock",key_env="INITIATIVE_KEY",
@@ -250,7 +264,7 @@ def worker(days):
     with ZipFile(io.BytesIO(archive.export(a))) as backup:
         check(backup.testzip() is None and app.inbox(a)[0]["id"]=="free" and calls==baseline+2,
               "预算耗尽后仍可投递提醒并导出备份")
-    return {"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
+    return {"回家近况":recap["text"],"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 
 
@@ -275,5 +289,6 @@ if __name__=="__main__":
             print("近期习惯",report["近期习惯"])
             print("梦境数量",report["梦境数量"],"梦境日记数量",report["梦境日记数量"])
             print("活动分钟",report["活动分钟"])
+            print("回家近况",report["回家近况"])
             print("本地活动分享次数",report["主动分享次数"])
             print("摘要更新次数",report["摘要更新次数"],"模拟模型请求",report["模拟模型请求"])

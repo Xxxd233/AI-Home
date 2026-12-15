@@ -86,6 +86,9 @@ def motivation(q,r,s,name,stamp):
 def put(s,candidate,stamp,body,source):
     name=candidate["activity"]
     s.setdefault("share_times",{})[name]=stamp
+    if s.get("away"):
+        # Only later completions are fresh material for a return summary.
+        s["away"]["completed"].pop(name,None)
     counts=s.setdefault("share_counts",{})
     counts[name]=counts.get(name,0)+1
     s["share"]=dict(id=str(candidate["at"]),day=life.local(stamp).date().isoformat(),

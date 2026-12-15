@@ -1,6 +1,7 @@
 import budget
 import spending
 import initiative
+import homecoming
 import household
 import re
 import rooms
@@ -72,7 +73,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.6.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.6.3",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -236,6 +237,9 @@ def chat(r:str,x:Chat):
             if cue in ("pause","resume"):
                 q("""INSERT INTO boundary VALUES(?,?) ON CONFLICT(resident)
                      DO UPDATE SET paused=excluded.paused""",r,int(cue=="pause"))
+                if living["homecoming"]:
+                    homecoming.configure(living,now(),paused=cue=="pause")
+                    life.save(q,r,living)
             contact.cancel(q,r)
             if not living.get("reflect") or rel.signal(x.text)=="pause":
                 reflection.stop(q,r)
@@ -245,10 +249,11 @@ def chat(r:str,x:Chat):
         if self_view:
             messages[0]["content"]+="\n我对自己的阶段性观察，仅供参考，不改变原有身份："+self_view
         outcome=[]
-        context=stack.enter_context(life.interrupt(db,r,now,outcome))
+        context,current,interrupted_at=stack.enter_context(life.interrupt(db,r,now,outcome))
         if context:
             messages[0]["content"]+="\n"+context
         if allowed:
+            messages[0]["content"]+=homecoming.prompt(current,interrupted_at,x.text)
             messages[0]["content"]+=contact.PROMPT
         elif x.urgent:
             messages[0]["content"]+="\n对方标记为紧急，请直接回应当前问题，不要安排稍后联系。"
@@ -312,8 +317,15 @@ def chat(r:str,x:Chat):
                 plan=promises.Plan(id="chat_"+x.request_id,body=body,due=due)
                 promises.schedule(q,r,plan,started,state,x.request_id)
                 promises.dispatch(q,turn["created"])
-            outcome.append(choice[0])
-            return with_reminder(q,r,turn)
+            changes=homecoming.arrival(current,interrupted_at) if choice[0]=="reply" else {}
+            if changes:
+                life.save(q,r,{**current,**changes})
+            result=with_reminder(q,r,turn)
+        # The interrupt handler also saves this object on exit. Don't publish
+        # the new window there if the transaction above rolled back.
+        current.update(changes)
+        outcome.append(choice[0])
+        return result
 
 
 @app.get("/residents/{r}/memory/formation/{source}")
@@ -634,7 +646,7 @@ def life_config(r:str,changes:life.Settings):
         get(q,r)
         stamp=now()
         state=life.load(q,r,stamp)
-        life.configure(state,changes,stamp)
+        life.configure(state,changes,stamp,paused=rel.latest(q,r)["paused"])
         budget.warn_resident(q,r,state,stamp)
         if not state["enabled"] or not state.get("autonomy",True):
             contact.cancel(q,r)
@@ -642,6 +654,43 @@ def life_config(r:str,changes:life.Settings):
             reflection.stop(q,r)
         life.save(q,r,state)
         return state
+
+
+@app.get("/residents/{r}/homecoming")
+def return_state(r:str):
+    with db() as q:
+        get(q,r)
+        stamp=now()
+        return homecoming.view(life.load(q,r,stamp),stamp)
+
+
+@app.post("/residents/{r}/homecoming")
+def return_home(r:str):
+    """Claim a due summary locally, including when model access is disabled."""
+    with lock(r),db() as q:
+        get(q,r)
+        stamp=now()
+        state=life.load(q,r,stamp)
+        if homecoming.ready(state,stamp):
+            state["cues"]=interests.evidence(q,r)
+            life.advance(state,stamp)
+            state.update(homecoming.arrival(state,stamp,manual=True))
+            life.save(q,r,state)
+        return homecoming.view(state,stamp)
+
+
+@app.post("/residents/{r}/homecoming/{key}/ack")
+def acknowledge_return(r:str,key:str):
+    with lock(r),db() as q:
+        get(q,r)
+        state=life.load(q,r,now())
+        card=state.get("recap")
+        if not state.get("away") or not card or card["id"]!=key:
+            raise HTTPException(404)
+        if not card["read"]:
+            card["read"]=True
+            life.save(q,r,state)
+        return card
 
 
 @app.get("/residents/{r}/inbox")

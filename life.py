@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime
 import json
 import interests
+import homecoming
 import dreams
 import os
 from typing import Literal
@@ -27,6 +28,8 @@ class Settings(BaseModel):
     explore: bool | None=None
     daily_minutes: int | None=Field(default=None,ge=0,le=1440,strict=True)
     autonomy: bool | None=None
+    homecoming: bool | None=Field(default=None,strict=True)
+    away_minutes: int | None=Field(default=None,ge=30,le=10080,strict=True)
     share_daily: bool | None=None
     share_model: bool | None=Field(default=None,strict=True)
     daily_share_calls: int | None=Field(default=None,ge=0,le=3,strict=True)
@@ -37,6 +40,7 @@ class Settings(BaseModel):
 
 def initial(stamp):
     return dict(**interests.defaults(),share_daily=False,share_candidate=None,share=None,
+                homecoming=False,away_minutes=360,away=None,recap=None,
                 share_model=False,daily_share_calls=0,daily_share_microusd=0,share_draft=None,
                 decisions=[],growth=True,completed_days={},reflect=False,auto_diary=True,
                 dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,
@@ -77,16 +81,21 @@ def advance(s,stamp,restart=False):
     if not s["enabled"]:
         return
     elapsed=stamp-s["last"]
+    if elapsed<0:
+        # Keep the high-water mark so a clock rollback cannot replay activities.
+        s.update(share_candidate=None,share_draft=None)
+        if restart:
+            s["chatting"]=False
+        return
     if restart or elapsed>5*MINUTE:
+        homecoming.gap(s,stamp)
         s.update(last=stamp,gap_ms=max(0,elapsed),chatting=False,share_candidate=None,share_draft=None)
         log(s,stamp,"服务恢复" if restart else "调度中断")
-        return
-    if elapsed<0:
-        s.update(last=stamp,share_candidate=None,share_draft=None)
         return
     for _ in range(elapsed//MINUTE):
         s["last"]+=MINUTE
         t=s["last"]
+        homecoming.step(s,t)
         current=local(t)
         interests.day_start(s,current.date().isoformat())
         hour=current.hour
@@ -128,6 +137,8 @@ def advance(s,stamp,restart=False):
             bored=s["remaining"]==15 and (s["recent"].count(choice)>=3 or s["load"]>=65)
             if not s["remaining"] or bored:
                 interests.finish(s,t,choice,bored)
+                if not bored:
+                    homecoming.completed(s,t,choice)
                 if not bored and s.get("share_daily") and s["autonomy"] and not s["chatting"]:
                     s["share_candidate"]=dict(at=t,activity=choice)
                 s["remaining"]=0
@@ -139,13 +150,14 @@ def advance(s,stamp,restart=False):
             adjust(s,"appetite",-4.5 if choice=="进食" else .15)
 
 
-def configure(s,changes,stamp):
+def configure(s,changes,stamp,*,paused=False):
     advance(s,stamp)
     # Never send an old draft under a new permission, price limit or activity policy.
     updated=changes.model_dump(exclude_none=True)
-    if any(s.get(key)!=value for key,value in updated.items() if key!="viewed_minutes"):
+    if any(s.get(key)!=value for key,value in updated.items()
+           if key not in ("viewed_minutes","homecoming","away_minutes")):
         s.update(share_candidate=None,share_draft=None)
-    for key in ("share_model","daily_share_calls","daily_share_microusd"):
+    for key in ("homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
         if key in updated:
             s[key]=updated[key]
     if changes.autonomy is not None:
@@ -172,6 +184,7 @@ def configure(s,changes,stamp):
     if changes.enabled is not None and changes.enabled!=s["enabled"]:
         s.update(enabled=changes.enabled,last=stamp)
         log(s,stamp,"启用" if changes.enabled else "暂停")
+    homecoming.configure(s,stamp,paused)
     if not s["enabled"] or not s["autonomy"] or not s["share_daily"]:
         s["share_candidate"]=None
     if changes.hunger is not None:
@@ -199,12 +212,12 @@ def interrupt(db,r,clock,outcome=None):
             log(s,stamp,"对话打断")
             save(q,r,s)
     if not s["enabled"]:
-        yield ""
+        yield "",s,stamp
         return
     try:
         yield (f"本地时间{local(stamp):%Y-%m-%d %H:%M}，我刚才的模拟活动是{s['activity']}，"
                f"精力{s['energy']:.0f}，困意{s['sleepiness']:.0f}，"
-               f"上次服务中断约{s['gap_ms']//MINUTE}分钟。模拟活动不代表真实外部操作。")
+               f"上次服务中断约{s['gap_ms']//MINUTE}分钟。模拟活动不代表真实外部操作。"),s,stamp
     finally:
         end=clock()
         with db() as q:
@@ -215,7 +228,7 @@ def interrupt(db,r,clock,outcome=None):
                 advance(s,end)
                 log(s,end,"暂缓交谈，继续活动")
             else:
-                s["last"]+=max(0,end-stamp)
+                s["last"]+=max(0,end-max(stamp,s["last"]))
                 log(s,end,"对话结束，恢复进度")
             s["share_candidate"]=None
             save(q,r,s)

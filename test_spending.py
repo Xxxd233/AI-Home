@@ -89,6 +89,22 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.chat("b").status_code,200)
         self.assertEqual(self.view()["spent_microusd"],240)
 
+    def test_return_summary_still_available_at_zero_budget(self):
+        self.cap(0)
+        path = self.path+"/homecoming"
+        response = self.c.patch(self.path+"/life",json=dict(
+            enabled=True,homecoming=True,away_minutes=30,interests=["散步"],explore=False))
+        self.assertEqual(response.status_code,200)
+        for _ in range(6):
+            self.stamp += 5*life.MINUTE
+            app.life_tick(resident=self.f)
+        self.assertEqual(self.chat("no-credit","我不在的时候你做了什么？").status_code,409)
+        self.assertTrue(self.c.get(path).json()["ready"])
+        card = self.c.post(path).json()["card"]
+        self.assertEqual(card["highlights"][0]["activity"],"散步")
+        self.assertEqual(self.view()["calls"],0)
+        self.post.assert_not_called()
+
     def test_validation_and_owner_only(self):
         for data in ({}, {"expected_revision":0}, {"daily_microusd":20},
                      dict(expected_revision=0,daily_microusd=-1),
