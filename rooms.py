@@ -1,4 +1,6 @@
 """Single-worker rooms. All control calls require the existing household owner token."""
+from collections import deque
+from dataclasses import dataclass
 import json
 import threading
 from time import monotonic
@@ -26,8 +28,97 @@ floor={}
 leases={}
 
 
+# The single worker has one short autonomous encounter at a time. A private
+# invitation never creates a manual presence lease or a general room ticket.
+@dataclass
+class Outing:
+    ticket: str
+    guest: str
+    host: str
+    topic: str
+    created: int
+    door: str
+    source: str
+    answer_at: float
+    expires: float
+    state: str = "waiting"
+    published: int = 0
+
+    @property
+    def people(self):
+        return (self.guest, self.host)
+
+    def view(self):
+        return dict(ticket=self.ticket, guest=self.guest, host=self.host,
+                    created=self.created, door=self.door, source=self.source,
+                    state=self.state, published=self.published)
+
+
+outing = None
+recent_visits = deque(maxlen=40)
+
+
+def end_visit(reason, *, who=None, expected=None):
+    """An old worker must not tear down a newer visit or unrelated chat."""
+    global outing
+    with guard:
+        item = outing
+        if item is None or (expected is not None and item is not expected):
+            return
+        if who is not None and who not in item.people:
+            return
+        if item.state == "talking":
+            if floor.get(item.host) == item.ticket:
+                invalidate(item.host)
+            if positions.get(item.guest) == item.host:
+                positions.pop(item.guest)
+        recent_visits.appendleft({**item.view(), "state": reason})
+        outing = None
+
+
+def expire_visit():
+    # The wall clock is deliberately not used for permissions.
+    with guard:
+        if outing and monotonic() >= outing.expires:
+            end_visit("expired")
+
+
+def alone(who):
+    """No other occupants, manual tickets or ongoing speech."""
+    return (location(who) == who and who not in floor
+            and not any(p != who and room == who for p, room in positions.items())
+            and not any(who in (guest, host) and expires > monotonic()
+                        for guest, host, expires in visits.values()))
+
+
+def invite(guest, host, topic, stamp, door, source):
+    global outing
+    # Caller owns guard and has committed both residents' cooldowns.
+    now = monotonic()
+    cooldown[host, guest] = now + 120
+    outing = Outing(uuid.uuid4().hex, guest, host, topic, stamp, door, source,
+                    now + 5, now + 60)
+    return outing
+
+
+def enter_visit(item):
+    """Only after a fresh host decision. Caller holds guard."""
+    if (outing is not item or item.state != "approved" or monotonic() >= item.expires
+            or not all(alone(p) for p in item.people)):
+        return False
+    for who in item.people:
+        leases.pop(who, None)
+    positions[item.guest] = item.host
+    floor[item.host] = item.ticket
+    item.state = "talking"
+    item.expires = monotonic() + 60
+    return True
+
+
 def reset():
     with guard:
+        end_visit("restart")
+        recent_visits.clear()
         for state in (positions,visits,cooldown,floor,leases):
             state.clear()
 
@@ -48,6 +139,7 @@ def invalidate(room):
 
 
 def move(who,dest):
+    end_visit("moved",who=who)
     old=location(who)
     invalidate(old)
     invalidate(dest)
@@ -67,6 +159,7 @@ def relocate(who:str,place:Literal["home","hall"]):
     with guard:
         exists(who)
         dest=who if place=="home" else HALL
+        end_visit("moved",who=who)
         if location(who)!=dest:
             move(who,dest)
         return {"room":dest}
@@ -87,6 +180,9 @@ def knock(host:str,guest:str):
     with guard:
         exists(host)
         exists(guest)
+        expire_visit()
+        if outing and (guest in outing.people or host in outing.people):
+            raise HTTPException(409,"居民正在拜访或等待应门，请先停止本次拜访")
         stamp=monotonic()
         if host==guest or location(guest)==host:
             raise HTTPException(409)
@@ -106,6 +202,22 @@ def knock(host:str,guest:str):
 @router.post("/rooms/{host}/tickets/{ticket}/{action}")
 def decide(host:str,ticket:str,action:Literal["allow","deny"]):
     with guard:
+        expire_visit()
+        if outing and outing.ticket==ticket:
+            if host!=outing.host:
+                raise HTTPException(404)
+            if outing.state!="waiting":
+                raise HTTPException(409,"敲门已处理")
+            guest=outing.guest
+            if action=="deny":
+                end_visit("denied")
+                return dict(admitted=False,guest=guest)
+            if outing.door!="ask":
+                raise HTTPException(409,"由居民自己应门")
+            # Consent is single use. Recheck position, settings and interruptions
+            # in the worker before moving anyone.
+            outing.state="approved"
+            return dict(admitted=False,guest=guest,pending=True)
         record=visits.get(ticket)
         if not record or record[1]!=host:
             raise HTTPException(404)
@@ -121,19 +233,27 @@ def decide(host:str,ticket:str,action:Literal["allow","deny"]):
 @router.get("/rooms")
 def rooms():
     with guard,store.db() as q:
+        expire_visit()
         names=[OWNER]+[row["id"] for row in q("SELECT id FROM resident ORDER BY id")]
         return dict(locations={r:location(r) for r in names},
+                    social_visit=dict(outing.view(),seconds_left=max(0,int(outing.expires-monotonic())))
+                    if outing else None,
+                    recent_visits=list(recent_visits),
                     waiting=[dict(ticket=k,guest=g,host=h) for k,(g,h,t) in visits.items()
                              if min(t,leases.get(h,0))>monotonic()])
 
 
 def publish(room,people,speaker,text):
-    event=uuid.uuid4().hex
-    stamp=store.now()
     with store.db() as q:
-        for r in people:
-            prefix="我说" if r==speaker else "我听见"+("屋主" if speaker==OWNER else speaker)+"说"
-            q("INSERT INTO shared_scene VALUES(?,?,?,?,?,?)",r,event,stamp,room,speaker,prefix+"：“"+text+"”")
+        return publish_to(q,room,people,speaker,text,store.now())
+
+
+def publish_to(q,room,people,speaker,text,stamp,source=None):
+    event=uuid.uuid4().hex
+    label={"local":"【串门·本地模拟】","model":"【串门·模型对话】"}.get(source,"")
+    for r in people:
+        prefix="我说" if r==speaker else "我听见"+("屋主" if speaker==OWNER else speaker)+"说"
+        q("INSERT INTO shared_scene VALUES(?,?,?,?,?,?)",r,event,stamp,room,speaker,prefix+"：“"+text+"”"+label)
     return dict(event_id=event,speaker=speaker,text=text)
 
 
@@ -147,6 +267,7 @@ class Scene(BaseModel):
 @router.post("/rooms/stop")
 def stop():
     with guard:
+        end_visit("stopped")
         invalidate(location(OWNER))
         return {"stopped":True}
 
@@ -170,12 +291,14 @@ def initiate(resident:str,request_id:str|None=Query(None,pattern=r"^[A-Za-z0-9_-
 def stop_peer(resident:str):
     with guard:
         exists(resident)
+        end_visit("stopped",who=resident)
         invalidate(location(resident))
         return {"stopped":True}
 
 
 def exchange(x,initiator):
     with guard:
+        expire_visit()
         payload=x.model_dump_json()
         if x.request_id:
             with store.db() as q:

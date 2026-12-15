@@ -6,7 +6,7 @@ import interests
 import homecoming
 import dreams
 import os
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 SCHEMA = """CREATE TABLE IF NOT EXISTS life(
  resident TEXT PRIMARY KEY REFERENCES resident(id), detail TEXT NOT NULL)"""
 MINUTE=60000
+Peer=Annotated[str,Field(pattern=r"^[a-z0-9_-]{1,40}$")]
 Interest=Literal["阅读","绘画","散步","听音乐","照料植物"]
 
 
@@ -28,6 +29,9 @@ class Settings(BaseModel):
     explore: bool | None=None
     daily_minutes: int | None=Field(default=None,ge=0,le=1440,strict=True)
     autonomy: bool | None=None
+    visit_peers: list[Peer] | None=Field(default=None,max_length=16)
+    visit_door: Literal["auto","ask","closed"] | None=None
+    visit_provider: str | None=Field(default=None,max_length=128)
     homecoming: bool | None=Field(default=None,strict=True)
     away_minutes: int | None=Field(default=None,ge=30,le=10080,strict=True)
     share_daily: bool | None=None
@@ -40,6 +44,7 @@ class Settings(BaseModel):
 
 def initial(stamp):
     return dict(**interests.defaults(),share_daily=False,share_candidate=None,share=None,
+                visit_peers=[],visit_door="auto",visit_provider="",visit_last=None,visit_topics={},
                 homecoming=False,away_minutes=360,away=None,recap=None,
                 share_model=False,daily_share_calls=0,daily_share_microusd=0,share_draft=None,
                 decisions=[],growth=True,completed_days={},reflect=False,auto_diary=True,
@@ -92,6 +97,9 @@ def advance(s,stamp,restart=False):
         s.update(last=stamp,gap_ms=max(0,elapsed),chatting=False,share_candidate=None,share_draft=None)
         log(s,stamp,"服务恢复" if restart else "调度中断")
         return
+    # A social invitation may only originate in the tick that finished an activity.
+    # Never store a queued invitation in backups, or replay one on restart.
+    completed=None
     for _ in range(elapsed//MINUTE):
         s["last"]+=MINUTE
         t=s["last"]
@@ -139,6 +147,8 @@ def advance(s,stamp,restart=False):
                 interests.finish(s,t,choice,bored)
                 if not bored:
                     homecoming.completed(s,t,choice)
+                    if s["visit_peers"] and s["autonomy"] and not s["chatting"]:
+                        completed=(t,choice)
                 if not bored and s.get("share_daily") and s["autonomy"] and not s["chatting"]:
                     s["share_candidate"]=dict(at=t,activity=choice)
                 s["remaining"]=0
@@ -148,6 +158,7 @@ def advance(s,stamp,restart=False):
         adjust(s,"sleepiness",-.28 if choice=="睡眠" else .095)
         if s["hunger"]:
             adjust(s,"appetite",-4.5 if choice=="进食" else .15)
+    return completed
 
 
 def configure(s,changes,stamp,*,paused=False):
@@ -155,11 +166,17 @@ def configure(s,changes,stamp,*,paused=False):
     # Never send an old draft under a new permission, price limit or activity policy.
     updated=changes.model_dump(exclude_none=True)
     if any(s.get(key)!=value for key,value in updated.items()
-           if key not in ("viewed_minutes","homecoming","away_minutes")):
+           if key not in ("viewed_minutes","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):
         s.update(share_candidate=None,share_draft=None)
     for key in ("homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
         if key in updated:
             s[key]=updated[key]
+    if changes.visit_peers is not None:
+        s["visit_peers"]=list(dict.fromkeys(changes.visit_peers))
+    if changes.visit_door is not None:
+        s["visit_door"]=changes.visit_door
+    if changes.visit_provider is not None:
+        s["visit_provider"]=changes.visit_provider
     if changes.autonomy is not None:
         s["autonomy"]=changes.autonomy
     if changes.share_daily is not None:

@@ -112,13 +112,13 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                 continue
             body = dict(model=p["model"], messages=messages,stream=False)
             if phase:
-                body["max_tokens"]={"question":64,"initiative":SHARE_OUTPUT_TOKENS}.get(phase,800)
+                body["max_tokens"]={"question":64,"initiative":SHARE_OUTPUT_TOKENS,"visit":128}.get(phase,800)
             if tools:
                 body["tools"] = tools
             # Commit a durable marker before sending a potentially billable request.
             with db() as q:
                 stamp=now()
-                reserved,reason=spending.admit(q,p,body,stamp)
+                reserved,reason=spending.admit(q,p,body,stamp,require_limit=phase=="visit")
                 status="budget_blocked" if reason else "pending"
                 q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,
                   stage,seq,reserved_microusd) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",

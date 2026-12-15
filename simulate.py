@@ -48,6 +48,8 @@ def worker(days):
     import io
     from zipfile import ZipFile
     import initiative
+    import social
+    import rooms
     import homecoming
     import life
     import growth
@@ -67,6 +69,7 @@ def worker(days):
     retrieval.datetime=VirtualDate
     retrieval.clock=SimpleNamespace(time_ns=lambda:stamp*1000000)
     gateway.time=SimpleNamespace(monotonic=lambda:(stamp-start)/1000)
+    rooms.monotonic=gateway.time.monotonic
     mode="normal"
     calls=0
 
@@ -264,7 +267,38 @@ def worker(days):
     with ZipFile(io.BytesIO(archive.export(a))) as backup:
         check(backup.testzip() is None and app.inbox(a)[0]["id"]=="free" and calls==baseline+2,
               "预算耗尽后仍可投递提醒并导出备份")
-    return {"回家近况":recap["text"],"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
+    # Two short door scenarios follow the separate year-long activity simulation.
+    # Use new local days to exercise the persistent cooldown without real waiting.
+    def knock_day(activity, door):
+        nonlocal stamp
+        app.life_config(a,life.Settings(enabled=True,visit_peers=[b],interests=[activity],explore=False))
+        app.life_config(b,life.Settings(enabled=True,visit_peers=[a],daily_minutes=0,
+                                       share_daily=False,share_model=False,visit_door=door))
+        for _ in range(6):
+            stamp+=5*life.MINUTE
+            app.life_tick()
+        return rooms.outing
+
+    stamp=start+days*86400000
+    first=knock_day("阅读","ask")
+    check(bool(first) and first.state=="waiting" and rooms.location(a)==a and not rooms.memories(a),
+          "敲门在门外等待，未获得同意前没有共同发言")
+    rooms.decide(b,first.ticket,"deny")
+    social.process(first,app.lock,app.now)
+    check(rooms.outing is None and rooms.location(a)==a and not rooms.memories(b),
+          "一次拒绝即结束拜访，不留下未说过的话")
+    stamp+=86400000
+    second=knock_day("散步","auto")
+    check(bool(second) and second.guest==a and second.host==b,"次日从新活动发起拜访")
+    stamp+=5000
+    social.process(second,app.lock,app.now)
+    social.process(second,app.lock,app.now)
+    heard=rooms.memories(b)
+    check(len(heard)==2 and [x["speaker"] for x in heard]==[b,a] and
+          {x["event_id"] for x in heard}=={x["event_id"] for x in rooms.memories(a)} and
+          rooms.location(a)==a and rooms.location(b)==b and calls==baseline+2,
+          "零预算本地串门仅各说一句，双方各自记下共同经历，结束即回房")
+    return {"串门实录":[row["recollection"] for row in reversed(heard)],"回家近况":recap["text"],"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 
 
@@ -290,5 +324,6 @@ if __name__=="__main__":
             print("梦境数量",report["梦境数量"],"梦境日记数量",report["梦境日记数量"])
             print("活动分钟",report["活动分钟"])
             print("回家近况",report["回家近况"])
+            print("串门实录",*report["串门实录"],sep="\n")
             print("本地活动分享次数",report["主动分享次数"])
             print("摘要更新次数",report["摘要更新次数"],"模拟模型请求",report["模拟模型请求"])

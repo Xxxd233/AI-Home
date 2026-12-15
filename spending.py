@@ -150,11 +150,12 @@ def configure(q, change, stamp):
     return view
 
 
-def admit(q, route, body, stamp):
+def admit(q, route, body, stamp, *, require_limit=False):
     """Caller writes a pending attempt with this reservation in the SAME transaction."""
     policy = lock_policy(q)
     if policy["daily_microusd"] is None:
-        return None, None
+        # Optional background conversations must never run with an uncapped account.
+        return None, "limit_required" if require_limit else None
     view = report(q, stamp, policy)
     if view["day"] > policy["latest_day"]:
         q("UPDATE house_budget SET latest_day=? WHERE id=1",view["day"])
