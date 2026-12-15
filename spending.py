@@ -25,6 +25,11 @@ CREATE INDEX IF NOT EXISTS unread_budget ON budget_notice(acknowledged,created);
 """
 
 SKIPPED = ("unconfigured", "cooldown", "budget_blocked", "cancelled")
+# Read old placeholder usage conservatively without rewriting restored records.
+# Shared by household totals, resident summaries and per-request traces.
+UNKNOWN_SQL = """(estimated_usd IS NULL OR
+    (status='ok' AND input_tokens=0 AND output_tokens=0 AND estimated_usd=0
+     AND COALESCE(charge_microusd,0)=0))"""
 REASONS = {
     "low": "今日预算剩余不超过 20%。",
     "critical": "今日预算剩余不超过 5%。",
@@ -80,13 +85,13 @@ def report(q, stamp, policy=None):
         policy = rows[0] if rows else dict(daily_microusd=None,revision=0,updated=None,latest_day="")
     limit = policy["daily_microusd"]
     day, start, end = day_bounds(stamp)
-    row = q("""SELECT COUNT(*) AS calls,
+    row = q(f"""SELECT COUNT(*) AS calls,
         COALESCE(SUM(charge_microusd),0) AS spent,
         COALESCE(SUM(CASE WHEN charge_microusd IS NULL THEN estimated_usd END),0) AS legacy,
-        COALESCE(SUM(CASE WHEN estimated_usd IS NULL THEN reserved_microusd END),0) AS held,
+        COALESCE(SUM(CASE WHEN {UNKNOWN_SQL} THEN reserved_microusd END),0) AS held,
         COUNT(CASE WHEN status='pending' THEN 1 END) AS pending,
-        COUNT(CASE WHEN estimated_usd IS NULL THEN 1 END) AS unpriced,
-        COUNT(CASE WHEN estimated_usd IS NULL AND reserved_microusd IS NULL THEN 1 END) AS uncovered,
+        COUNT(CASE WHEN {UNKNOWN_SQL} THEN 1 END) AS unpriced,
+        COUNT(CASE WHEN {UNKNOWN_SQL} AND reserved_microusd IS NULL THEN 1 END) AS uncovered,
         COUNT(CASE WHEN charge_microusd>reserved_microusd THEN 1 END) AS overruns
         FROM attempt WHERE created>=? AND created<? AND status NOT IN (?,?,?,?)""",
         start, end, *SKIPPED)[0]
@@ -119,6 +124,25 @@ def report(q, stamp, policy=None):
                 calls=row["calls"], pending=row["pending"], unpriced=row["unpriced"],
                 uncovered=row["uncovered"], overruns=row["overruns"], clock_rollback=rollback,
                 level=level, provider_balance=None)
+
+
+def permits_dispatch(q, stamp, *, require_limit):
+    """Final read under the job's existing locks. Never take a second hold.
+
+    Re-read the revision after aggregation so a concurrent policy edit cannot
+    mix two policies. The last read is the authorization point. No policy lock
+    is acquired while the job locks are held.
+    """
+    view = report(q, stamp)
+    limit = view["daily_microusd"]
+    if limit is None:
+        if require_limit:
+            return False
+    elif (limit == 0 or view["clock_rollback"] or view["uncovered"] or view["overruns"]
+          or view["spent_microusd"] + view["held_microusd"] > limit):
+        return False
+    rows = q("SELECT revision FROM house_budget WHERE id=1")
+    return bool(rows) and rows[0]["revision"] == view["revision"]
 
 
 def warn(q, view, stamp):

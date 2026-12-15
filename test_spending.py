@@ -295,6 +295,22 @@ class Spending(unittest.TestCase):
             self.assertEqual(self.view()["calls"],0)
             self.assertEqual(self.c.get(self.path+"/inbox").json(),[])
             self.post.assert_not_called()
+            from contextlib import contextmanager
+            changed=[]
+            @contextmanager
+            def pause_after_commit():
+                with store.db() as q:
+                    yield q
+                if not changed:
+                    changed.append(self.cap(0))
+            self.cap(4000)
+            with patch("gateway.db",pause_after_commit):
+                draft()
+            self.assertEqual(changed[0]["held_microusd"],2304)
+            self.post.assert_not_called()
+            own=self.c.get(self.path+"/budget").json()["initiative"]
+            self.assertEqual((own["calls_used"],own["held_microusd"]),(0,0))
+            self.assertEqual(self.view()["held_microusd"],0)
             self.cap(4000)
             self.post.return_value=test_core.ok("我想再画一张。")
             draft()
@@ -390,3 +406,33 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.cap(10000)["level"],"unknown")
         self.assertEqual(self.chat("next").status_code,409)
         self.assertEqual(self.post.call_count,1)
+
+    def test_old_zero_usage_is_unknown_even_after_restore(self):
+        with store.db() as q:
+            q("""INSERT INTO attempt(resident,request_id,status,created,input_tokens,output_tokens,
+                 estimated_usd,charge_microusd,stage,ms) VALUES(?,?,'ok',?,0,0,0,0,'chat',12)""",
+              self.f,"old",self.stamp)
+        self.assertEqual(self.view()["unpriced"],1)
+        self.assertEqual(self.c.get(self.path+"/budget").json()["unpriced"],1)
+        self.assertEqual(self.c.get(self.path+"/trace/old").json()["unpriced"],1)
+        self.assertEqual(self.cap(25000)["level"],"unknown")
+        self.assertEqual(self.chat("later").status_code,409)
+        self.post.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"old.sqlite"
+            archive.restore(io.BytesIO(archive.export(self.f)),target)
+            with store.db(sqlite_path=target) as q:
+                self.assertEqual(spending.report(q,self.stamp)["uncovered"],1)
+                self.assertEqual(q("SELECT estimated_usd FROM attempt WHERE request_id='old'")[0]["estimated_usd"],0)
+        self.stamp+=86400000
+        self.assertEqual(self.view()["unpriced"],0)
+
+    def test_policy_changes_during_dispatch_check(self):
+        self.cap(9000)
+        with store.db() as q:
+            def changed(sql,*args):
+                if sql.startswith("SELECT revision FROM house_budget"):
+                    self.cap(0)
+                return q(sql,*args)
+            self.assertFalse(spending.permits_dispatch(changed,self.stamp,require_limit=True))
+        self.assertEqual(self.view()["daily_microusd"],0)

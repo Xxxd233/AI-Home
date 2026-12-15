@@ -91,3 +91,14 @@ class Relationships(unittest.TestCase):
         self.assertEqual(self.state()["positive"],0)
         self.send("broken2",event=dict(id="b2",kind="broken",importance=3))
         self.assertEqual(self.state()["trust"],0)
+
+    def test_question_and_quote_do_not_resume_contact(self):
+        self.send("pause","我有点累了？")
+        self.assertTrue(self.state()["paused"])
+        for i, text in enumerate(("可以继续聊了？","可以继续聊了?","继续刚才的话题！？。",
+                                  "可以继续聊了?！","“可以继续聊了”","他说可以继续聊了。")):
+            self.send("q"+str(i),text)
+            self.assertTrue(self.state()["paused"],text)
+            self.assertIn("暂停",self.http.call_args.kwargs["json"]["messages"][0]["content"])
+        self.send("yes","继续刚才的话题。")
+        self.assertFalse(self.state()["paused"])

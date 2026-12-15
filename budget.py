@@ -155,8 +155,8 @@ def settle(q, r, s, key, route):
 
 def report(q, r, s, stamp):
     day, start, end = spending.day_bounds(stamp)
-    rows = q("""SELECT COALESCE(stage,'legacy') AS stage, COUNT(*) AS calls,
-        COUNT(*)-COUNT(estimated_usd) AS unpriced, COALESCE(SUM(estimated_usd),0) AS known_usd
+    rows = q(f"""SELECT COALESCE(stage,'legacy') AS stage, COUNT(*) AS calls,
+        COUNT(CASE WHEN {spending.UNKNOWN_SQL} THEN 1 END) AS unpriced, COALESCE(SUM(estimated_usd),0) AS known_usd
         FROM attempt WHERE resident=? AND created>=? AND created<?
         AND status NOT IN (?,?,?,?)
         GROUP BY COALESCE(stage,'legacy') ORDER BY stage""",

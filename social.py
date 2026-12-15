@@ -11,6 +11,7 @@ import peer_memory
 import relationship
 import rooms
 import store
+import spending
 
 # Deterministic local exchanges are explicitly labelled in shared_scene.
 DIALOGUE = {
@@ -224,7 +225,9 @@ def process(item, lock, clock):
             if not held:
                 return False
             with store.db() as q:
-                return active(q, item, clock()) is not None
+                stamp = clock()
+                return (active(q, item, stamp) is not None
+                        and spending.permits_dispatch(q, stamp, require_limit=True))
 
     status = "interrupted"
     previous = None

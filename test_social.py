@@ -521,3 +521,43 @@ class Social(unittest.TestCase):
         self.assertIsNone(schedule(self.d,self.f))
         self.assertIsNone(schedule(self.f,self.d))
         self.assertIsNotNone(schedule(self.f,self.third))
+
+    def change_admitted_limit(self, limit, *, on_host=False):
+        from contextlib import contextmanager
+        self.cap(25000)
+        item = self.invite(paid=True)
+        self.post.return_value = test_core.ok("我画了一棵树")
+        changed = []
+        @contextmanager
+        def switch():
+            with store.db() as q:
+                yield q
+            if item.published == int(on_host) and not changed:
+                changed.append(self.cap(limit))
+        with patch("gateway.db", switch):
+            self.run_visit(item)
+        self.assertEqual(len(changed), 1)
+        self.assertGreater(changed[0]["held_microusd"], 0)
+        self.assertEqual(self.view()["held_microusd"], 0)
+        self.assertEqual(self.view()["pending"], 0)
+        self.assertEqual(self.view()["calls"], self.post.call_count)
+
+    def test_zero_before_guest_send(self):
+        self.change_admitted_limit(0)
+        self.post.assert_not_called()
+        self.assertEqual(self.scenes(self.d), [])
+
+    def test_remove_cap_before_host_send(self):
+        self.change_admitted_limit(None, on_host=True)
+        self.assertEqual(self.post.call_count, 1)
+        self.assertEqual(len(self.scenes(self.d)), 1)
+        self.assertEqual(self.view()["spent_microusd"], 120)
+
+    def test_lower_cap_below_reservation(self):
+        self.change_admitted_limit(100)
+        self.post.assert_not_called()
+
+    def test_repriced_cap_covers_one_hold_exactly(self):
+        self.change_admitted_limit(2304)
+        self.assertEqual(self.post.call_count, 1)
+        self.assertEqual(self.view()["spent_microusd"], 120)

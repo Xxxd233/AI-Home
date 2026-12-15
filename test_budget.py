@@ -371,8 +371,10 @@ class Autonomous(unittest.TestCase):
     def interrupted_finish(self, blocked):
         self.opt_in()
         job = self.queue()
-        with patch("initiative.finish", side_effect=RuntimeError("模拟停机")), \
-             patch("spending.admit", return_value=(None,"exhausted") if blocked else (2304,None)):
+        from contextlib import nullcontext
+        # Successful admission must create the real policy row for dispatch.
+        admission = patch("spending.admit",return_value=(None,"exhausted")) if blocked else nullcontext()
+        with patch("initiative.finish", side_effect=RuntimeError("模拟停机")), admission:
             with self.assertRaisesRegex(RuntimeError,"模拟停机"):
                 app.process_share(*job)
         self.assertEqual(self.view()["initiative"]["held_microusd"],2304)

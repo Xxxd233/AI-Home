@@ -38,7 +38,9 @@ def signal(text):
     line = short_sentence(text)
     if re.fullmatch(r"(?:我有点累了|我累了|别再提了|不要再提了|换个话题|先不聊这个了|别说了)",line):
         return "pause"
-    if line in ("可以继续聊了","继续刚才的话题"):
+    # Only an affirmative standalone sentence can lift a contact boundary.
+    # NFKC maps full-width question marks to ASCII. Do not trim either here.
+    if norm(text).rstrip("。.！!~ \t\r\n") in ("可以继续聊了","继续刚才的话题"):
         return "resume"
     if line in ("没懂","没听懂","我没懂","什么意思","没听明白"):
         return "clarify"

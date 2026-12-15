@@ -80,7 +80,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.6.6",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.6.7",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -364,14 +364,18 @@ def routes():
 def trace(r:str, request_id:str):
     with db() as q:
         get(q,r)
-        rows=q("""SELECT * FROM attempt WHERE resident=? AND request_id=?
+        rows=q(f"""SELECT *, CASE WHEN {spending.UNKNOWN_SQL} THEN 1 ELSE 0 END AS cost_unknown
+          FROM attempt WHERE resident=? AND request_id=?
           ORDER BY created,run_id,CASE WHEN stage='chat' THEN 0 ELSE 1 END,seq""",r,request_id)
         turns=q("SELECT model FROM turn WHERE resident=? AND request_id=?",r,request_id)
+    for row in rows:
+        if row["status"] in spending.SKIPPED:
+            row["cost_unknown"]=0
     actual=[a for a in rows if a["status"] not in spending.SKIPPED]
     return {"final_model":turns[0]["model"] if turns else None,
             "attempts":rows,"provider_ms":sum(a["ms"] for a in actual),
             "known_usd":sum(a["estimated_usd"] or 0 for a in actual),
-            "unpriced":sum(a["estimated_usd"] is None for a in actual)}
+            "unpriced":sum(a["cost_unknown"] for a in actual)}
 
 
 def check_peer(q,r,peer):
@@ -672,7 +676,8 @@ def process_share(r,key):
             state=life.load(q,r,stamp)
             draft=state.get("share_draft")
             return (draft and draft["id"]==key and draft.get("sending")
-                    and initiative.valid_draft(q,r,state,draft,stamp))
+                    and initiative.valid_draft(q,r,state,draft,stamp)
+                    and spending.permits_dispatch(q,stamp,require_limit=False))
 
     route,messages=work
     body=None
