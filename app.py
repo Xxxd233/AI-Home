@@ -1,3 +1,4 @@
+import initiative
 import household
 import re
 import rooms
@@ -68,7 +69,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.5.3",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.6.0",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -505,7 +506,7 @@ def life_tick(restart=False,resident=None):
                 if state["enabled"]:
                     state["cues"]=interests.evidence(q,r)
                     life.advance(state,stamp,restart)
-                    contact.deliver(q,r,state,stamp)
+                    initiative.run(q,r,state,stamp)
                     life.save(q,r,state)
         except Exception:
             logging.exception("生活状态更新失败 %s",r)
@@ -545,6 +546,27 @@ def life_config(r:str,changes:life.Settings):
             reflection.stop(q,r)
         life.save(q,r,state)
         return state
+
+
+@app.get("/residents/{r}/inbox")
+def inbox(r:str):
+    with db() as q:
+        get(q,r)
+        return initiative.inbox(q,r,now())
+
+
+@app.post("/residents/{r}/shares/{key}/ack")
+def acknowledge_share(r:str,key:str):
+    with lock(r),db() as q:
+        get(q,r)
+        state=life.load(q,r,now())
+        share=state.get("share")
+        if not share or share["id"]!=key:
+            raise HTTPException(404)
+        if not share["read"]:
+            share["read"]=True
+            life.save(q,r,state)
+        return share
 
 
 @app.get("/residents/{r}/contacts")

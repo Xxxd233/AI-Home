@@ -1,3 +1,4 @@
+import initiative
 """Low-frequency private reflection. Deliberately no chat-history or tool access."""
 import json
 import os
@@ -63,7 +64,7 @@ def available(q,r,stamp):
     return (s["enabled"] and s.get("reflect",False) and not s["chatting"]
             and s["activity"]!="睡眠" and s["energy"]>=30 and s["load"]<70
             and 7<=life.local(stamp).hour<23 and not relationship.latest(q,r)["paused"]
-            and os.getenv("AUTO_MEMORY","1")=="1")
+            and os.getenv("AUTO_MEMORY","1")=="1" and not initiative.reservation(q,r,stamp))
 
 
 def select(content,pool):

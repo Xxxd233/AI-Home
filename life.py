@@ -27,12 +27,13 @@ class Settings(BaseModel):
     explore: bool | None=None
     daily_minutes: int | None=Field(default=None,ge=0,le=1440,strict=True)
     autonomy: bool | None=None
+    share_daily: bool | None=None
     hunger: bool | None=None
     interests: list[Interest] | None=Field(default=None,min_length=1,max_length=5)
 
 
 def initial(stamp):
-    return dict(**interests.defaults(),growth=True,completed_days={},reflect=False,auto_diary=True,dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
+    return dict(**interests.defaults(),share_daily=False,share_candidate=None,share=None,decisions=[],growth=True,completed_days={},reflect=False,auto_diary=True,dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
                 activity="空闲",remaining=0,paused=None,chatting=False,
                 cursor=0,last=stamp,gap_ms=0,history=[],autonomous_cost=0)
@@ -70,7 +71,7 @@ def advance(s,stamp,restart=False):
         return
     elapsed=stamp-s["last"]
     if restart or elapsed>5*MINUTE:
-        s.update(last=stamp,gap_ms=max(0,elapsed),chatting=False)
+        s.update(last=stamp,gap_ms=max(0,elapsed),chatting=False,share_candidate=None)
         log(s,stamp,"服务恢复" if restart else "调度中断")
         return
     if elapsed<0:
@@ -120,6 +121,8 @@ def advance(s,stamp,restart=False):
             bored=s["remaining"]==15 and (s["recent"].count(choice)>=3 or s["load"]>=65)
             if not s["remaining"] or bored:
                 interests.finish(s,t,choice,bored)
+                if not bored and s.get("share_daily") and s["autonomy"] and not s["chatting"]:
+                    s["share_candidate"]=dict(at=t,activity=choice)
                 s["remaining"]=0
         resting=choice in ("睡眠","休息","发呆","空闲")
         adjust(s,"energy",.21 if choice=="睡眠" else .04 if resting else -.12)
@@ -130,9 +133,11 @@ def advance(s,stamp,restart=False):
 
 
 def configure(s,changes,stamp):
+    advance(s,stamp)
     if changes.autonomy is not None:
         s["autonomy"]=changes.autonomy
-    advance(s,stamp)
+    if changes.share_daily is not None:
+        s["share_daily"]=changes.share_daily
     if changes.growth is not None:
         s["growth"]=changes.growth
     if changes.reflect is not None:
@@ -153,6 +158,8 @@ def configure(s,changes,stamp):
     if changes.enabled is not None and changes.enabled!=s["enabled"]:
         s.update(enabled=changes.enabled,last=stamp)
         log(s,stamp,"启用" if changes.enabled else "暂停")
+    if not s["enabled"] or not s["autonomy"] or not s["share_daily"]:
+        s["share_candidate"]=None
     if changes.hunger is not None:
         s["hunger"]=changes.hunger
         if not s["hunger"]:
@@ -174,7 +181,7 @@ def interrupt(db,r,clock,outcome=None):
         if s["enabled"]:
             s["cues"]=interests.evidence(q,r)
             advance(s,stamp)
-            s["chatting"]=True
+            s.update(chatting=True,share_candidate=None)
             log(s,stamp,"对话打断")
             save(q,r,s)
     if not s["enabled"]:
@@ -196,4 +203,5 @@ def interrupt(db,r,clock,outcome=None):
             else:
                 s["last"]+=max(0,end-stamp)
                 log(s,end,"对话结束，恢复进度")
+            s["share_candidate"]=None
             save(q,r,s)

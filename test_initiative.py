@@ -1,0 +1,135 @@
+"""Virtual time, private temporary residents, no external requests."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import app
+import household
+import initiative
+import life
+import reflection
+import store
+import test_core
+from test_life import instant
+
+
+class Initiative(unittest.TestCase):
+    chat=test_core.TestCore.chat
+
+    def setUp(self):
+        test_core.TestCore.setUp(self)
+        self.enterContext(patch.dict(os.environ,HOME_TIMEZONE="Asia/Shanghai"))
+        self.clock=self.enterContext(patch("app.now",return_value=instant("10:00")))
+        self.http=self.enterContext(patch("gateway.httpx.post",return_value=test_core.ok(
+            "[LATER 10]\n等会儿聊。\n现在方便吗？")))
+        self.settings(enabled=True,explore=False,interests=["绘画"])
+
+    def settings(self,**kw):
+        self.assertEqual(self.c.patch(self.path+"/life",json=kw).status_code,200)
+
+    def advance(self,n):
+        for _ in range(n):
+            self.clock.return_value+=life.MINUTE
+            app.life_tick(resident=self.f)
+        return self.inbox()
+
+    def inbox(self):
+        return self.c.get(self.path+"/inbox").json()
+
+    def timer(self,key,minutes,slack=0):
+        result=self.c.post(self.path+"/promises",json=dict(
+            id=key,body="提醒",due=self.clock.return_value+minutes*life.MINUTE,slack=slack))
+        self.assertEqual(result.status_code,200)
+
+    def test_default_off_and_no_cost(self):
+        self.assertEqual(self.advance(30),[])
+        self.settings(share_daily=True)
+        self.assertEqual(self.advance(29),[])
+        msg,=self.advance(1)
+        self.assertEqual(msg["kind"],"share")
+        self.assertEqual(msg["activity"],"绘画")
+        self.assertTrue(msg["body"].startswith("我"))
+        self.assertEqual(self.c.get("/residents/"+self.d+"/inbox").json(),[])
+        url="/shares/"+msg["id"]+"/ack"
+        self.assertEqual(self.c.post("/residents/"+self.d+url).status_code,404)
+        for _ in range(2):
+            self.assertTrue(self.c.post(self.path+url).json()["read"])
+        self.assertEqual(self.inbox(),[])
+        self.http.assert_not_called()
+
+    def test_collision(self):
+        self.timer("strict",10)
+        self.chat("a")
+        self.advance(10)
+        app.tick()
+        self.assertEqual([x["kind"] for x in self.inbox()],["promise"])
+        self.assertEqual(self.c.get(self.path+"/life").json()["decisions"][-1]["reason"],"严格提醒优先，暂缓")
+        self.advance(1)
+        self.assertEqual(len(self.inbox()),1)
+        self.assertEqual([x["kind"] for x in self.advance(1)],["promise","contact"])
+        app.life_tick(restart=True,resident=self.f)
+        self.assertEqual(len(self.inbox()),2)
+        self.assertEqual(self.http.call_count,1)
+
+    def test_pause_and_switch(self):
+        self.settings(share_daily=True)
+        self.timer("strict",31)
+        self.advance(30)
+        self.assertIsNotNone(self.c.get(self.path+"/life").json()["share_candidate"])
+        self.settings(share_daily=False)
+        self.assertIsNone(self.c.get(self.path+"/life").json()["share_candidate"])
+        self.settings(share_daily=True)
+        self.chat("stop","别再提了")
+        self.advance(30)
+        app.tick()
+        self.assertEqual([x["kind"] for x in self.inbox()],["promise"])
+
+    def test_priority_and_reflection(self):
+        self.settings(reflect=True)
+        self.timer("flex",1,30)
+        self.timer("strict",2)
+        with store.db() as q:
+            self.assertFalse(reflection.available(q,self.f,self.clock.return_value))
+        self.advance(2)
+        app.tick()
+        self.assertEqual([x["id"] for x in self.inbox()],["strict","flex"])
+        self.advance(2)
+        with store.db() as q:
+            self.assertTrue(reflection.available(q,self.f,self.clock.return_value))
+
+    def test_share_persists(self):
+        self.settings(share_daily=True)
+        before=self.advance(30)
+        self.assertEqual(len(before),1)
+        app.life_tick(restart=True,resident=self.f)
+        self.assertEqual(self.inbox(),before)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            key="45"*32
+            name=household.capture(folder,key)["name"]
+            target=folder/"restore.sqlite"
+            household.recover(folder/name,key,target)
+            with store.db(sqlite_path=target) as q:
+                self.assertEqual(initiative.inbox(q,self.f,self.clock.return_value),before)
+
+    def test_cooldown_and_stale(self):
+        now=self.clock.return_value
+        s=life.initial(now)
+        s.update(enabled=True,share_daily=True)
+        with store.db() as q:
+            def finish(stamp,name="绘画",delay=0):
+                s["share_candidate"]=dict(at=stamp-delay,activity=name)
+                initiative.run(q,self.f,s,stamp)
+                return s["share"]["queued"]
+            day=1440*life.MINUTE
+            self.assertEqual(finish(now),now)
+            self.assertEqual(finish(now+day,"阅读"),now)
+            s["share"]["read"]=True
+            self.assertEqual(finish(now+day),now)
+            self.assertEqual(finish(now+day,"阅读",30*life.MINUTE),now)
+            self.assertEqual(finish(now+day,"阅读"),now+day)
+            s["share"]["read"]=True
+            self.assertEqual(finish(now+7*day),now+7*day)
+        self.http.assert_not_called()

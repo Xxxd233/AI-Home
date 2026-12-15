@@ -43,6 +43,7 @@ def worker(days):
     from types import SimpleNamespace
     import httpx
     import app
+    import initiative
     import life
     import growth
     import gateway
@@ -150,16 +151,26 @@ def worker(days):
     # Advance the same minute-scale engine separately from the sparse chat fixtures.
     routine=life.initial(start)
     life.configure(routine,life.Settings(enabled=True,hunger=True),start)
+    routine["share_daily"]=True
+    deliveries=[]
+    baseline=calls
     minutes={}
-    for minute in range(1,days*1440+1):
-        # Separate synthetic media/dialogue inputs, never actual device or chat data.
-        if minute%1440==600:
-            day_index=minute//1440
-            routine["interactions"]=(0,2,6,0,1,3,0)[day_index%7]
-            routine["viewed_minutes"]=(0,20,90,0,0,40,0)[day_index%7]
-        life.advance(routine,start+minute*life.MINUTE)
-        name=routine["activity"]
-        minutes[name]=minutes.get(name,0)+1
+    with store.db() as q:
+        for minute in range(1,days*1440+1):
+            # Separate synthetic media/dialogue inputs, never actual device or chat data.
+            if minute%1440==600:
+                day_index=minute//1440
+                routine["interactions"]=(0,2,6,0,1,3,0)[day_index%7]
+                routine["viewed_minutes"]=(0,20,90,0,0,40,0)[day_index%7]
+            life.advance(routine,start+minute*life.MINUTE)
+            if routine["share_candidate"]:
+                initiative.run(q,b,routine,routine["last"])
+                message=routine.get("share")
+                if message and not message["read"]:
+                    deliveries.append(message)
+                    message["read"]=True
+            name=routine["activity"]
+            minutes[name]=minutes.get(name,0)+1
     check({"睡眠","进食","阅读","散步"}<=minutes.keys() and routine["autonomous_cost"]==0,
           "逐分钟模拟生活，活动不调用模型")
     episodes=routine.get("_awakenings",[])
@@ -168,7 +179,15 @@ def worker(days):
     habits=growth.habit_view(routine,life.local(routine["last"]).date())
     check(len(routine["completed_days"])<=180 and (days<180 or bool(habits)),
           "生活习惯按日期统计，保留不超过 180 个活动日")
-    return {"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
+    last={}
+    for msg in deliveries:
+        if msg["activity"] in last and msg["queued"]-last[msg["activity"]]<7*1440*life.MINUTE:
+            raise RuntimeError("同一活动重复联系")
+        last[msg["activity"]]=msg["queued"]
+    check(bool(deliveries) and calls==baseline and len({m["day"] for m in deliveries})==len(deliveries)
+          and all(7<=life.local(m["queued"]).hour<23 for m in deliveries),
+          "主动分享遵守静默期、每日限额和七天冷却，不增加模型请求")
+    return {"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 
 

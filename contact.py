@@ -43,13 +43,6 @@ def save(q,r,turn,choice):
       r,turn["request_id"],decision,"pending" if due else "done",due,body)
 
 
-def deliver(q,r,state,stamp):
-    if not state["enabled"] or not state.get("autonomy",True):
-        cancel(q,r)
-        return
+def expire(q,r,stamp):
     q("""UPDATE contact SET state='expired',body=NULL WHERE resident=? AND state='pending'
          AND due<=?""",r,stamp-120*life.MINUTE)
-    if state["chatting"] or state["activity"]=="睡眠" or not 7<=life.local(stamp).hour<23:
-        return
-    q("""UPDATE contact SET state='ready',queued=? WHERE resident=? AND state='pending'
-         AND due<=?""",stamp,r,stamp)
