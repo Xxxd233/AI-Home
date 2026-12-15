@@ -28,12 +28,19 @@ class Settings(BaseModel):
     daily_minutes: int | None=Field(default=None,ge=0,le=1440,strict=True)
     autonomy: bool | None=None
     share_daily: bool | None=None
+    share_model: bool | None=Field(default=None,strict=True)
+    daily_share_calls: int | None=Field(default=None,ge=0,le=3,strict=True)
+    daily_share_microusd: int | None=Field(default=None,ge=0,le=10000000,strict=True)
     hunger: bool | None=None
     interests: list[Interest] | None=Field(default=None,min_length=1,max_length=5)
 
 
 def initial(stamp):
-    return dict(**interests.defaults(),share_daily=False,share_candidate=None,share=None,decisions=[],growth=True,completed_days={},reflect=False,auto_diary=True,dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,hunger=False,interests=["阅读","散步","绘画"],
+    return dict(**interests.defaults(),share_daily=False,share_candidate=None,share=None,
+                share_model=False,daily_share_calls=0,daily_share_microusd=0,share_draft=None,
+                decisions=[],growth=True,completed_days={},reflect=False,auto_diary=True,
+                dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,
+                hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
                 activity="空闲",remaining=0,paused=None,chatting=False,
                 cursor=0,last=stamp,gap_ms=0,history=[],autonomous_cost=0)
@@ -71,11 +78,11 @@ def advance(s,stamp,restart=False):
         return
     elapsed=stamp-s["last"]
     if restart or elapsed>5*MINUTE:
-        s.update(last=stamp,gap_ms=max(0,elapsed),chatting=False,share_candidate=None)
+        s.update(last=stamp,gap_ms=max(0,elapsed),chatting=False,share_candidate=None,share_draft=None)
         log(s,stamp,"服务恢复" if restart else "调度中断")
         return
     if elapsed<0:
-        s["last"]=stamp
+        s.update(last=stamp,share_candidate=None,share_draft=None)
         return
     for _ in range(elapsed//MINUTE):
         s["last"]+=MINUTE
@@ -134,6 +141,13 @@ def advance(s,stamp,restart=False):
 
 def configure(s,changes,stamp):
     advance(s,stamp)
+    # Never send an old draft under a new permission, price limit or activity policy.
+    updated=changes.model_dump(exclude_none=True)
+    if any(s.get(key)!=value for key,value in updated.items() if key!="viewed_minutes"):
+        s.update(share_candidate=None,share_draft=None)
+    for key in ("share_model","daily_share_calls","daily_share_microusd"):
+        if key in updated:
+            s[key]=updated[key]
     if changes.autonomy is not None:
         s["autonomy"]=changes.autonomy
     if changes.share_daily is not None:
@@ -181,7 +195,7 @@ def interrupt(db,r,clock,outcome=None):
         if s["enabled"]:
             s["cues"]=interests.evidence(q,r)
             advance(s,stamp)
-            s.update(chatting=True,share_candidate=None)
+            s.update(chatting=True,share_candidate=None,share_draft=None)
             log(s,stamp,"对话打断")
             save(q,r,s)
     if not s["enabled"]:

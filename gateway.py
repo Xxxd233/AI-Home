@@ -11,6 +11,8 @@ import httpx
 
 from store import db, now
 
+SHARE_OUTPUT_TOKENS=128
+
 
 class Unconfirmed(Exception):
     """A sent request could not be reconciled with the local ledger."""
@@ -104,7 +106,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
                 continue
             body = dict(model=p["model"], messages=messages,stream=False)
             if phase:
-                body["max_tokens"]=64 if phase=="question" else 800
+                body["max_tokens"]={"question":64,"initiative":SHARE_OUTPUT_TOKENS}.get(phase,800)
             if tools:
                 body["tools"] = tools
             # Commit a durable marker before sending a potentially billable request.
@@ -125,6 +127,9 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             u=data.get("usage") or {}
             pin,pout=u.get("prompt_tokens"),u.get("completion_tokens")
             if type(pin)!=int or type(pout)!=int or not (0<=pin<2**31 and 0<=pout<2**31):
+                pin=pout=None
+            elif phase=="initiative" and not pin:
+                # Some gateways send zero-filled placeholder usage on success.
                 pin=pout=None
             elif "usd_in" in p and "usd_out" in p:
                 cost=(pin*p["usd_in"]+pout*p["usd_out"])/1e6

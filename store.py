@@ -98,3 +98,5 @@ def init(*, sqlite_path=None):
             if k not in columns:
                 q(f"ALTER TABLE attempt ADD COLUMN {k} {t}")
         q("CREATE INDEX IF NOT EXISTS attempt_history ON attempt(resident,request_id,created)")
+        q("CREATE INDEX IF NOT EXISTS attempt_day ON attempt(resident,created)")
+        q("CREATE INDEX IF NOT EXISTS recent_turns ON turn(resident,created)")

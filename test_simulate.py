@@ -14,13 +14,14 @@ class Simulation(unittest.TestCase):
             sentinel=Path(root)/"do-not-open.sqlite"
             sentinel.write_bytes(b"unchanged")
             with patch.dict(os.environ,HOME_DB=str(sentinel),DATABASE_URL="invalid",
-                            HOME_TIMEZONE="invalid",AUTO_MEMORY="0",PROVIDERS="invalid"):
+                            HOME_TIMEZONE="invalid",AUTO_MEMORY="0",PROVIDERS="invalid",
+                            INITIATIVE_KEY="no",INITIATIVE_PROVIDERS="invalid"):
                 first=simulate(7)
                 self.assertEqual(first,simulate(7))
                 self.assertEqual(os.environ["DATABASE_URL"],"invalid")
             self.assertEqual(sentinel.read_bytes(),b"unchanged")
             self.assertEqual(list(Path(root).iterdir()),[sentinel])
-        self.assertEqual(len(first["通过"]),18)
+        self.assertEqual(len(first["通过"]),21)
         self.assertEqual(first["摘要更新次数"],4)
 
     def test_year(self):

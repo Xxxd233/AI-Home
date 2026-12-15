@@ -72,6 +72,11 @@ def worker(days):
             raise httpx.ConnectError("simulated")
         if mode=="failover" and url.startswith("https://primary.invalid/"):
             return httpx.Response(502)
+        if mode=="note_skip":
+            return httpx.Response(200,json={"choices":[{"message":{"content":"SKIP"}}],
+                                            "usage":{"prompt_tokens":100,"completion_tokens":10}})
+        if mode=="note_unknown":
+            return httpx.Response(200,json={"choices":[{"message":{"content":"我想换种颜色试试。"}}]})
         msg="我会按时提醒你。" if mode=="promise" else "收到。"
         return httpx.Response(200,json={"choices":[{"message":{"content":msg}}]})
 
@@ -187,6 +192,36 @@ def worker(days):
     check(bool(deliveries) and calls==baseline and len({m["day"] for m in deliveries})==len(deliveries)
           and all(7<=life.local(m["queued"]).hour<23 for m in deliveries),
           "主动分享遵守静默期、每日限额和七天冷却，不增加模型请求")
+    # Exercise only the isolated gateway mock. Never inherit credentials from the host.
+    os.environ.update(INITIATIVE_KEY="fixture",INITIATIVE_PROVIDERS=json.dumps([
+        dict(id="notes",base="https://notes.invalid/v1",model="mock",key_env="INITIATIVE_KEY",
+             usd_in=1,usd_out=2)]))
+    app.life_config(b,life.Settings(enabled=True,share_daily=True,share_model=True,
+                                   daily_share_calls=2,daily_share_microusd=3000))
+    def complete_activity():
+        with store.db() as q:
+            sample=life.load(q,b,stamp)
+            sample.update(last=stamp,share_candidate=dict(at=stamp,activity="绘画"))
+            life.save(q,b,sample)
+        job,=app.life_tick(resident=b)
+        app.process_share(*job)
+        app.process_share(*job)
+
+    mode="note_skip"
+    complete_activity()
+    check(not app.inbox(b) and calls==baseline+1 and
+          app.resident_budget(b)["initiative"]["spent_microusd"]==120,
+          "居民决定不发也记录一次开销，重复执行不重复计费")
+    stamp+=3*60*life.MINUTE
+    mode="note_unknown"
+    complete_activity()
+    check(len(app.inbox(b))==1 and calls==baseline+2 and
+          app.resident_budget(b)["initiative"]["held_microusd"]==2304,
+          "费用未知时保留预留额，无额外重试")
+    app.life_tick(restart=True,resident=b)
+    check(not app.resident_budget(b)["initiative"]["can_reserve"] and
+          app.resident_budget(a)["initiative"]["calls_used"]==0 and len(app.inbox(b))==1,
+          "重启保留预算和未读状态，两位居民独立记账")
     return {"主动分享次数":len(deliveries),"近期习惯":[x["text"] for x in habits],"梦境数量":len(episodes),"梦境日记数量":sum(d["journal"] for _,d in episodes),"活动分钟":minutes,"模拟天数":days,"虚构居民":2,"模拟模型请求":calls,"通过":checks,
             "关系阶段记录":stages,"摘要更新次数":state["version"]}
 
@@ -212,4 +247,5 @@ if __name__=="__main__":
             print("近期习惯",report["近期习惯"])
             print("梦境数量",report["梦境数量"],"梦境日记数量",report["梦境日记数量"])
             print("活动分钟",report["活动分钟"])
+            print("本地活动分享次数",report["主动分享次数"])
             print("摘要更新次数",report["摘要更新次数"],"模拟模型请求",report["模拟模型请求"])
