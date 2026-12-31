@@ -21,6 +21,7 @@ Interest=Literal["阅读","绘画","散步","听音乐","照料植物"]
 class Settings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     enabled: bool | None=None
+    plan_ahead: bool | None=Field(default=None,strict=True)
     auto_mood: bool | None=Field(default=None,strict=True)
     mood_enabled: bool | None=Field(default=None,strict=True)
     auto_diary: bool | None=None
@@ -51,7 +52,7 @@ def initial(stamp):
                 visit_peers=[],visit_door="auto",visit_provider="",visit_last=None,visit_topics={},
                 peer_memory=False,homecoming=False,away_minutes=360,away=None,recap=None,
                 share_model=False,daily_share_calls=0,daily_share_microusd=0,share_draft=None,
-                decisions=[],auto_mood=False,mood_enabled=False,growth=True,completed_days={},reflect=False,auto_reflect=False,auto_diary=True,
+                decisions=[],plan_ahead=False,auto_mood=False,mood_enabled=False,growth=True,completed_days={},reflect=False,auto_reflect=False,auto_diary=True,
                 dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,
                 hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
@@ -86,7 +87,24 @@ def adjust(s,key,delta):
     s[key]=round(min(100,max(0,s[key]+delta)),3)
 
 
-def advance(s,stamp,restart=False):
+def upcoming(q,r,s,stamp):
+    if not (q and s.get("plan_ahead") and s["enabled"]):
+        return None
+    rows=q("""SELECT planned FROM promise WHERE resident=? AND state='pending'
+              AND created<=? AND planned BETWEEN ? AND ? ORDER BY planned LIMIT 1""",
+           r,stamp,stamp,stamp+5*MINUTE)
+    return rows[0]["planned"] if rows else None
+
+
+def planning(q,r,s,stamp):
+    at=upcoming(q,r,s,stamp)
+    return dict(enabled=s.get("plan_ahead",False),activity=s["activity"],
+                remaining=s["remaining"],paused=s["paused"],next_at=at,
+                hold_new=at is not None,
+                hold_hobby=at is not None and at-stamp<=2*MINUTE)
+
+
+def advance(s,stamp,restart=False,*,q=None):
     if not s["enabled"]:
         return
     elapsed=stamp-s["last"]
@@ -114,6 +132,7 @@ def advance(s,stamp,restart=False):
         reason="自主安排"
         night=hour>=23 or hour<7
         old=s["activity"]
+        at=upcoming(q,s.get("seed"),s,t)
         if night or s["energy"]<=10 or s["sleepiness"]>=95 or (old=="睡眠" and (s["energy"]<35 or s["sleepiness"]>25)):
             choice="睡眠"
         elif s["hunger"] and (s["appetite"]>=75 or (old=="进食" and s["appetite"]>10)):
@@ -126,6 +145,12 @@ def advance(s,stamp,restart=False):
             if old in interests.OPTIONS and s["remaining"]:
                 s["paused"]=[old,s["remaining"]]
             s["remaining"]=0
+        elif at is not None and (not s["remaining"] or at-t<=2*MINUTE):
+            choice="空闲"
+            reason="为提醒留出时间"
+            if s["remaining"]:
+                s["paused"]=[old,s["remaining"]]
+                s["remaining"]=0
         elif s["remaining"]:
             choice=old
         elif s["paused"]:
@@ -173,14 +198,14 @@ def advance(s,stamp,restart=False):
     return completed
 
 
-def configure(s,changes,stamp,*,paused=False):
-    advance(s,stamp)
+def configure(s,changes,stamp,*,paused=False,q=None):
+    advance(s,stamp,q=q)
     # Never send an old draft under a new permission, price limit or activity policy.
     updated=changes.model_dump(exclude_none=True)
     if any(s.get(key)!=value for key,value in updated.items()
            if key not in ("auto_mood","mood_enabled","viewed_minutes","peer_memory","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):
         s.update(share_candidate=None,share_draft=None)
-    for key in ("auto_mood","mood_enabled","auto_reflect","peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
+    for key in ("plan_ahead","auto_mood","mood_enabled","auto_reflect","peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
         if key in updated:
             s[key]=updated[key]
     if changes.visit_peers is not None:
@@ -238,7 +263,7 @@ def interrupt(db,r,clock,outcome=None):
         s=load(q,r,stamp)
         if s["enabled"]:
             s["cues"]=interests.evidence(q,r)
-            advance(s,stamp)
+            advance(s,stamp,q=q)
             s.update(chatting=True,share_candidate=None,share_draft=None)
             log(s,stamp,"对话打断")
             save(q,r,s)
@@ -256,7 +281,7 @@ def interrupt(db,r,clock,outcome=None):
             if outcome and s["dreams"]:
                 s["interactions"]=min(100,s["interactions"]+1)
             if outcome and outcome[0] in ("pass","later"):
-                advance(s,end)
+                advance(s,end,q=q)
                 log(s,end,"暂缓交谈，继续活动")
             else:
                 s["last"]+=max(0,end-max(stamp,s["last"]))

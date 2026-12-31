@@ -59,6 +59,7 @@ def available(q, who, peer, state, stamp):
             and state["visit_door"] != "closed" and 0 <= stamp-state["last"] <= 5*life.MINUTE):
         return False
     if (initiative.quiet(state, stamp) or initiative.tired(state)
+            or life.upcoming(q,who,state,stamp) is not None
             or state.get("share_draft") or state.get("share_candidate")
             or peer_memory.wants_space(q, who, peer, state, stamp)
             or relationship.latest(q, who)["paused"] or initiative.reservation(q, who, stamp)):

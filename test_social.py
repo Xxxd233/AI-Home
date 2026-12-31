@@ -62,6 +62,19 @@ class Social(unittest.TestCase):
             s.update(data)
             life.save(q, who, s)
 
+    def test_schedule_is_local_to_each_resident(self):
+        self.enable()
+        for who in (self.f, self.d):
+            self.configure(who, plan_ahead=True, visit_door="auto")
+        result = self.c.post(self.path+"/promises", json=dict(
+            id="soon", body="提醒", due=self.stamp+4*MINUTE, slack=0))
+        self.assertEqual(result.status_code, 200)
+        with store.db() as q:
+            def free(who, peer):
+                return social.available(q, who, peer, life.load(q, who, self.stamp), self.stamp)
+            self.assertFalse(free(self.f, self.d))
+            self.assertTrue(free(self.d, self.f))
+
     def snapshot(self):
         return self.c.get("/rooms").json()
 

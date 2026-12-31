@@ -59,6 +59,33 @@ class Initiative(unittest.TestCase):
         self.assertEqual(self.inbox(),[])
         self.http.assert_not_called()
 
+    def test_plan_pause_resume(self):
+        self.settings(plan_ahead=True)
+        self.timer("strict",10)
+        self.advance(7)
+        def plan():
+            return self.c.get(self.path+"/schedule").json()["planning"]
+        self.assertTrue(plan()["hold_new"])
+        self.assertFalse(plan()["hold_hobby"])
+        self.assertEqual(plan()["remaining"],23)
+        self.advance(1)
+        self.assertEqual(plan()["paused"],["绘画",23])
+        self.advance(2)
+        app.tick()
+        self.advance(1)
+        self.assertEqual(plan()["remaining"],22)
+        self.assertIsNone(plan()["paused"])
+        self.assertEqual(self.inbox()[0]["kind"],"promise")
+        self.http.assert_not_called()
+
+    def test_plan_defers_start_without_freezing(self):
+        self.settings(plan_ahead=True)
+        self.timer("soon",5)
+        self.advance(5)
+        self.assertEqual(self.c.get(self.path+"/life").json()["activity"],"空闲")
+        self.advance(1)
+        self.assertEqual(self.c.get(self.path+"/life").json()["remaining"],29)
+
     def test_collision(self):
         self.timer("strict",10)
         self.chat("a")

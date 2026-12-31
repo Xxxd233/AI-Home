@@ -81,7 +81,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.7.4",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.7.5",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -628,7 +628,7 @@ def life_tick(restart=False,resident=None):
                     state["share_draft"]=None
                 if state["enabled"]:
                     state["cues"]=interests.evidence(q,r)
-                    completed=life.advance(state,stamp,restart)
+                    completed=life.advance(state,stamp,restart,q=q)
                     key=initiative.run(q,r,state,stamp)
                 if restart or state["enabled"]:
                     life.save(q,r,state)
@@ -770,7 +770,7 @@ def life_config(r:str,changes:life.Settings):
             state=life.load(q,r,stamp)
             invalidate=any(state.get(k)!=v for k,v in changes.model_dump(exclude_none=True).items()
                            if k in ("enabled","autonomy","visit_peers","visit_door","visit_provider"))
-            life.configure(state,changes,stamp,paused=rel.latest(q,r)["paused"])
+            life.configure(state,changes,stamp,q=q,paused=rel.latest(q,r)["paused"])
             budget.warn_resident(q,r,state,stamp)
             if not state["enabled"] or not state.get("autonomy",True):
                 contact.cancel(q,r)
@@ -802,7 +802,7 @@ def return_home(r:str):
         state=life.load(q,r,stamp)
         if homecoming.ready(state,stamp):
             state["cues"]=interests.evidence(q,r)
-            life.advance(state,stamp)
+            life.advance(state,stamp,q=q)
             state.update(homecoming.arrival(state,stamp,manual=True))
             life.save(q,r,state)
         return homecoming.view(state,stamp)
@@ -927,7 +927,8 @@ def schedule_view(r:str):
             expiry=review["created"]+reflection.DAY
             review["auto_blocked_by"]=auto_reason(q,r,stamp,review["created"])
             review.update(expires=expiry,blocked_by="已过期" if stamp>=expiry else reflection.blocker(q,r,stamp))
-        return dict(at=stamp,reminders=tasks,protected_by=initiative.reservation(q,r,stamp),
+        return dict(at=stamp,planning=life.planning(q,r,life.load(q,r,stamp),stamp),
+                    reminders=tasks,protected_by=initiative.reservation(q,r,stamp),
                     reflection=review)
 
 
