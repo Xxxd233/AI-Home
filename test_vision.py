@@ -79,3 +79,41 @@ class Vision(unittest.TestCase):
         self.assertEqual(self.view()["held_microusd"],0)
         self.assertEqual(self.send().status_code,200)
         self.post.assert_called_once()
+
+    def test_image_conversation(self):
+        import test_core
+        self.cap(1000000)
+        with store.db() as q:
+            for r, key, n in [(self.f,"old",1),(self.f,"chosen",2),(self.d,"foreign",1)]:
+                q("INSERT INTO turn VALUES(?,?,?,?,?,?,?,?)",r,key,n,key,"reply","mock","[]",self.stamp)
+        url=self.url_image+"/chat?remember=true&context_id="
+        self.assertEqual(self.send(url=url+"foreign").status_code,404)
+        self.post.assert_not_called()
+        self.post.return_value=test_core.ok('{"visible":"一棵树","impression":"我觉得像春天"}')
+        response=self.send(url=url+"chosen")
+        self.assertEqual(response.status_code,200,response.text)
+        result=response.json()
+        sent=self.post.call_args.kwargs["json"]["messages"][1]["content"][0]["text"]
+        self.assertIn("chosen",sent)
+        self.assertNotIn("old",sent)
+        self.assertNotIn("foreign",sent)
+        with store.db() as q:
+            row,=q("SELECT * FROM memory_evidence WHERE resident=?",self.f)
+            self.assertEqual(row["kind"],"inference")
+            self.assertEqual(row["topic"],result["memory_topic"])
+            self.assertFalse(q("SELECT 1 FROM memory WHERE resident=?",self.d))
+        self.assertEqual(self.send(url=url+"chosen").status_code,409)
+        self.post.assert_called_once()
+
+    def test_invalid_and_private(self):
+        import test_core
+        self.cap(1000000)
+        url=self.url_image+"/chat"
+        with patch.dict(os.environ,AUTO_MEMORY="0"):
+            self.assertEqual(self.send(url=url+"?remember=true").status_code,409)
+        self.assertEqual(self.send(url=url).status_code,502)
+        self.post.return_value=test_core.ok('{"visible":"一棵树","impression":"我喜欢"}')
+        self.assertEqual(self.send(url=url.replace("photo","other")).status_code,200)
+        with store.db() as q:
+            self.assertEqual(len(q("SELECT * FROM turn WHERE resident=?",self.f)),1)
+            self.assertFalse(q("SELECT 1 FROM memory WHERE resident=?",self.f))

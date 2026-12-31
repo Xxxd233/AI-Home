@@ -4,7 +4,22 @@
 
 > 本人纯小白，主要负责提想法、测试和复制报错，代码是请 GPT-6.3 Astra 大人帮忙弄的。欢迎通过 Issue 和 PR 一起改进。
 
-## v0.8.0 开发版 · 单张图片描述
+## v0.8.1 开发版 · 看图对话
+
+使用与下方单图描述相同的认证、二进制图片、预算和专用线路。
+POST /residents/{r}/vision/{key}/chat 会把居民人设和图片交给视觉模型。
+可选查询参数 context_id 只附上该居民指定的一轮提问和回答，默认不附带私聊。
+例如 /residents/fish/vision/photo12/chat?context_id=turn7&remember=true 。
+该接口独立于普通聊天调度，不会代为执行工具或建立提醒。
+
+视觉模型须返回 JSON 对象，visible 为画面描述，impression 为个人看法，各 1 到 120 字。
+返回值另含 source（对话编号）、request_id（费用编号）、model 和 memory_topic。
+成功时写入文字对话，会进入备份和后续聊天上下文，后续聊天线路也可能收到这些文字。
+不存原图。仅显式 remember=true 且 AUTO_MEMORY=1 时才同时写入长期记忆，
+按 inference 保存，不证明亲历。格式不符可能已收费，不自动重试。
+如需不留文字对话，请使用下方原有单图描述接口。两接口共用图片请求编号。
+
+## v0.8.0 · 单张图片描述
 
 默认关闭。仅支持按输入输出 Token 计费、接受 OpenAI 兼容 image_url 数据的线路。
 在 .env 设置独立的 VISION_PROVIDERS 数组，恰好一条，沿用 PROVIDERS 的字段，

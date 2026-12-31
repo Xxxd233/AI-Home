@@ -83,7 +83,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.8.0",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.8.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -1098,3 +1098,10 @@ def self_profile(r:str):
 @app.post("/residents/{r}/vision/{key}")
 async def describe_image(request:Request,r:str,key:str):
     return await vision.receive(request,r,key,lock,get)
+
+
+@app.post("/residents/{r}/vision/{key}/chat")
+async def image_conversation(request:Request,r:str,key:str,context_id:str|None=None,
+                             remember:bool=False):
+    return await vision.receive(request,r,key,lock,get,chat=True,
+                                context_id=context_id,remember=remember)
