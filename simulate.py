@@ -137,6 +137,8 @@ def worker(days):
     mode="normal"
     check(say("cool","看看花园")["model"]=="backup/mock","故障冷却期跳过主线路")
     stages=[[1,before["stage"]]]
+    import mood
+    trajectory=[]
     for day in range(1,days):
         stamp=start+day*86400000
         if day==1:
@@ -151,11 +153,19 @@ def worker(days):
                4:dict(id="talk",kind="disagree"),
                5:dict(id="fix",kind="repair",resolves="talk")}.get(day)
         turn=say("day"+str(day),f"第{day+1}天观察花园",relationship_event=event)
+        with store.db() as q:
+            sample=dict(life.initial(stamp),enabled=True,mood_enabled=True,dreams=False)
+            trajectory.append(mood.profile(q,a,sample,stamp))
         if day==1:
             check(turn["model"]=="primary/mock","冷却结束恢复主线路")
         state=app.relationship_state(a)
         if stages[-1][1]!=state["stage"]:
             stages.append([day+1,state["stage"]])
+    check(trajectory[0]["long"]==trajectory[1]["long"]==0 and trajectory[2]["long"]>0
+          and trajectory[3]["short"]<0 and trajectory[4]["short"]==0
+          and all(abs(x["long"])<=2 and abs(x["short"])<=4 for x in trajectory)
+          and all(x["long"]==0 for x in trajectory[17:]),
+          "心境需多日积累，分歧修复后解除影响，长期无新事件回到平稳")
     check(state["stage"]=="默契逐渐形成" and not state["open"] and state["version"]==4,
           "关系逐步变化，分歧修复后不反复总结")
     check(recall(a,"第一次最喜欢的饮料")[0]["source"]=="tea" and
