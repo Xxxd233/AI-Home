@@ -1132,6 +1132,6 @@ def video_bookmarks(r:str):
     with db() as q:
         get(q,r)
         rows=q("""SELECT request_id,options FROM chat_options WHERE resident=?
-                  AND request_id LIKE 'video!_%' ESCAPE '!'""",r)
+                  AND request_id LIKE ? ESCAPE '!'""",r,"video!_%")
         return [dict(source=row["request_id"],link=link) for row in rows
                 if (link:=json.loads(row["options"]).get("bookmark"))]
