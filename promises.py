@@ -91,3 +91,32 @@ def transition(q,r,key,action,stamp):
     if not current:
         return None
     return current[0] if current[0]["state"]==target else False
+
+
+class Makeup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    due: int = Field(gt=0,lt=253402300800000,strict=True)
+
+
+def review(row):
+    """Measure inbox availability, never infer when the owner saw a message."""
+    deadline = row["due"] + row["slack"] * 1000
+    late = max(0, row["queued"] - deadline)
+    explanation = None
+    if late > 2000:
+        minutes = late // 60000
+        delay = f"{minutes} 分钟" if minutes else f"{late // 1000} 秒"
+        explanation = f"抱歉，我晚了约 {delay} 才把提醒放进收件箱。现在补上。"
+    if explanation and not is_makeup(row["id"]):
+        explanation += "如果还需要，你可以再定一次时间。"
+    return dict(deadline=deadline, late_ms=late, delayed=late > 2000,
+                explanation=explanation)
+
+
+def makeup_id(key):
+    import hashlib
+    return "makeup_" + hashlib.sha256(key.encode()).hexdigest()
+
+
+def is_makeup(key):
+    return bool(re.fullmatch(r"makeup_[0-9a-f]{64}", key))

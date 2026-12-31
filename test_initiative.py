@@ -173,3 +173,53 @@ class Initiative(unittest.TestCase):
         self.assertEqual(a["completed_at"],b["completed_at"])
         self.assertEqual(self.c.post("/residents/"+self.d+"/shares/"+a["id"]+"/ack").status_code,404)
         self.assertFalse(app.life_state(self.d)["share"]["read"])
+
+    def test_delayed_makeup(self):
+        self.timer("late",1)
+        self.advance(4)
+        app.tick()
+        item,=self.inbox()
+        self.assertTrue(item["delayed"])
+        self.assertIn("3 分钟",item["explanation"])
+        self.assertEqual(item["body"],"提醒")
+        url=self.path+"/promises/late"
+        due=self.clock.return_value+life.MINUTE
+        def retry(path,at=due):
+            return self.c.post(path+"/makeup",json={"due":at})
+        self.assertEqual(retry("/residents/"+self.d+"/promises/late").status_code,404)
+        self.assertEqual(retry(url,due-life.MINUTE).status_code,422)
+        first=retry(url).json()
+        self.assertEqual(first["slack"],0)
+        self.assertEqual(self.c.post(url+"/ack").status_code,200)
+        self.assertEqual(retry(url,due+1).status_code,409)
+        self.advance(2)
+        app.tick()
+        app.tick()
+        second,=self.inbox()
+        self.assertEqual(second["id"],first["id"])
+        self.assertEqual(retry(url).json()["state"],"ready")
+        self.assertEqual(retry(self.path+"/promises/"+first["id"]).status_code,409)
+        self.http.assert_not_called()
+
+    def test_slack_and_grace(self):
+        self.timer("ok",1,30)
+        self.clock.return_value+=92000
+        app.tick()
+        item,=self.inbox()
+        self.assertFalse(item["delayed"])
+        self.assertIsNone(item["explanation"])
+        self.assertEqual(self.c.post(self.path+"/promises/ok/makeup",
+            json=dict(due=self.clock.return_value+life.MINUTE)).status_code,409)
+
+    def test_cancel_makeup_is_final(self):
+        self.timer("makeup_old",1)
+        self.advance(2)
+        app.tick()
+        url=self.path+"/promises/makeup_old/makeup"
+        request=dict(due=self.clock.return_value+life.MINUTE)
+        key=self.c.post(url,json=request).json()["id"]
+        self.assertEqual(self.c.post(self.path+"/promises/"+key+"/cancel").status_code,200)
+        self.assertEqual(self.c.post(url,json=request).json()["state"],"cancelled")
+        self.advance(2)
+        app.tick()
+        self.assertEqual([row["id"] for row in self.inbox()],["makeup_old"])

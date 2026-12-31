@@ -1,6 +1,7 @@
 """One resident's local scheduling decisions. Caller owns the resident lock."""
 import uuid
 
+import promises
 import budget
 import life
 import relationship
@@ -230,9 +231,9 @@ def run(q,r,s,stamp):
 
 
 def inbox(q,r,stamp):
-    rows=q("""SELECT id,body,queued,planned,slack FROM promise WHERE resident=? AND state='ready'
+    rows=q("""SELECT id,body,queued,planned,slack,due FROM promise WHERE resident=? AND state='ready'
               ORDER BY CASE WHEN slack=0 THEN 0 ELSE 1 END,planned,id""",r)
-    result=[dict(kind="promise",**row) for row in rows]
+    result=[dict(kind="promise",**row,**promises.review(row)) for row in rows]
     result.extend(dict(kind="contact",**row) for row in q(
         "SELECT source AS id,body,queued FROM contact WHERE resident=? AND state='ready' ORDER BY queued,source",r))
     share=life.load(q,r,stamp).get("share")

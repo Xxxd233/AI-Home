@@ -81,7 +81,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.7.5",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.7.6",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -451,7 +451,7 @@ def with_reminder(q,r,turn):
 
 @app.post("/residents/{r}/promises")
 def plan_reminder(r:str,x:promises.Plan):
-    if x.id.startswith("chat_"):
+    if x.id.startswith("chat_") or promises.is_makeup(x.id):
         raise HTTPException(422,"Reserved ID")
     with lock(r),db() as q:
         get(q,r)
@@ -472,6 +472,31 @@ def list_reminders(r:str,state:Literal["ready","pending","read","cancelled"]="re
         get(q,r)
         return q("""SELECT * FROM promise WHERE resident=? AND state=?
             ORDER BY CASE WHEN slack=0 THEN 0 ELSE 1 END,planned,id""",r,state)
+
+
+@app.post("/residents/{r}/promises/{key}/makeup")
+def makeup_reminder(r:str,key:str,x:promises.Makeup):
+    with lock(r),db() as q:
+        get(q,r)
+        rows=q("SELECT * FROM promise WHERE resident=? AND id=?",r,key)
+        if not rows:
+            raise HTTPException(404)
+        original=rows[0]
+        if (promises.is_makeup(key) or original["state"] not in ("ready","read")
+                or not promises.review(original)["delayed"]):
+            raise HTTPException(409,"Expected a delayed original reminder")
+        new_id=promises.makeup_id(key)
+        previous=q("SELECT * FROM promise WHERE resident=? AND id=?",r,new_id)
+        if previous:
+            row=previous[0]
+            if row["due"]!=x.due or row["body"]!=original["body"] or row["slack"]:
+                raise HTTPException(409,"Makeup already scheduled")
+            return row
+        stamp=now()
+        if x.due<=stamp:
+            raise HTTPException(422,"Expected future Unix time in milliseconds")
+        plan=promises.Plan(id=new_id,body=original["body"],due=x.due)
+        return promises.schedule(q,r,plan,stamp,rel.latest(q,r))
 
 
 @app.post("/residents/{r}/promises/{key}/{action}")
