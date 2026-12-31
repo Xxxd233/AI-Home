@@ -21,6 +21,7 @@ Interest=Literal["阅读","绘画","散步","听音乐","照料植物"]
 class Settings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     enabled: bool | None=None
+    auto_mood: bool | None=Field(default=None,strict=True)
     mood_enabled: bool | None=Field(default=None,strict=True)
     auto_diary: bool | None=None
     growth: bool | None=None
@@ -50,7 +51,7 @@ def initial(stamp):
                 visit_peers=[],visit_door="auto",visit_provider="",visit_last=None,visit_topics={},
                 peer_memory=False,homecoming=False,away_minutes=360,away=None,recap=None,
                 share_model=False,daily_share_calls=0,daily_share_microusd=0,share_draft=None,
-                decisions=[],mood_enabled=False,growth=True,completed_days={},reflect=False,auto_reflect=False,auto_diary=True,
+                decisions=[],auto_mood=False,mood_enabled=False,growth=True,completed_days={},reflect=False,auto_reflect=False,auto_diary=True,
                 dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,
                 hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
@@ -156,6 +157,14 @@ def advance(s,stamp,restart=False):
                     s["share_candidate"]=dict(at=t,activity=choice)
                 s["remaining"]=0
         resting=choice in ("睡眠","休息","发呆","空闲")
+        report=s.get("mood_report")
+        if report and t>report["at"]:
+            # Rest or a chosen hobby helps a difficult feeling subside.
+            if report["direction"]=="down" and not s["chatting"] and (
+                    choice in ("睡眠","休息") or choice in s["interests"]):
+                report["recovery"]+=MINUTE
+            if t-report["at"]+report["recovery"]>=120*MINUTE:
+                s.pop("mood_report",None)
         adjust(s,"energy",.21 if choice=="睡眠" else .04 if resting else -.12)
         adjust(s,"load",-2 if resting else .45)
         adjust(s,"sleepiness",-.28 if choice=="睡眠" else .095)
@@ -169,9 +178,9 @@ def configure(s,changes,stamp,*,paused=False):
     # Never send an old draft under a new permission, price limit or activity policy.
     updated=changes.model_dump(exclude_none=True)
     if any(s.get(key)!=value for key,value in updated.items()
-           if key not in ("mood_enabled","viewed_minutes","peer_memory","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):
+           if key not in ("auto_mood","mood_enabled","viewed_minutes","peer_memory","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):
         s.update(share_candidate=None,share_draft=None)
-    for key in ("mood_enabled","auto_reflect","peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
+    for key in ("auto_mood","mood_enabled","auto_reflect","peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
         if key in updated:
             s[key]=updated[key]
     if changes.visit_peers is not None:
@@ -205,6 +214,8 @@ def configure(s,changes,stamp,*,paused=False):
         s.update(enabled=changes.enabled,last=stamp)
         log(s,stamp,"启用" if changes.enabled else "暂停")
     homecoming.configure(s,stamp,paused)
+    if not (s["enabled"] and s["autonomy"] and s["auto_mood"] and s["mood_enabled"]):
+        s.pop("mood_report",None)
     if not s["enabled"] or not s["autonomy"] or not s["share_daily"]:
         s["share_candidate"]=None
     if changes.hunger is not None:

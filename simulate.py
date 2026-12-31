@@ -171,6 +171,18 @@ def worker(days):
     check(recall(a,"第一次最喜欢的饮料")[0]["source"]=="tea" and
           recall(a,"最喜欢的饮料")[0]["source"]=="change","旧版本仍可追溯")
     check(not app.list_reminders(a) and len(app.list_reminders(a,"read"))==1,"已确认提醒不重发")
+    feelings=dict(life.initial(start),enabled=True,mood_enabled=True,auto_mood=True)
+    accepted=0
+    for hour in range(days*24):
+        at=start+hour*60*life.MINUTE
+        change=mood.observe(feelings,dict(created=at,request_id=str(hour),
+                               question="看看窗外",answer="我现在有点失落。"))
+        accepted+=bool(change)
+        feelings.update(change)
+        if hour%24>=2 and mood.recent(feelings,at):
+            raise RuntimeError("重复自述延长情绪")
+    check(accepted==days and not mood.recent(feelings,start+days*86400000),
+          "每小时重复同一感受也不叠加，短期影响按时消退")
     # Advance the same minute-scale engine separately from the sparse chat fixtures.
     routine=life.initial(start)
     life.configure(routine,life.Settings(enabled=True,hunger=True,homecoming=True),start)

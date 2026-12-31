@@ -108,3 +108,84 @@ class Mood(unittest.TestCase):
         self.t+=dreams.HOUR
         self.assertEqual(self.view()["local"],{})
         self.post.assert_not_called()
+
+    def test_autonomous_feeling_is_temporary(self):
+        self.post.return_value=test_core.ok("我现在挺开心的！")
+        self.say("off","我们出发吧")
+        self.assertIsNone(self.view()["self_report"])
+        self.configure(auto_mood=True)
+        self.say("first","一起去公园吧")
+        initial=self.view()
+        self.assertEqual(initial["short"],.8)
+        self.assertEqual(initial["long"],0)
+        self.assertEqual(initial["self_report"]["source"],"first")
+        self.say("first","一起去公园吧")
+        self.assertEqual(self.post.call_count,2)
+        self.t+=dreams.HOUR
+        self.post.return_value=test_core.ok("我这会儿很高兴。")
+        self.say("next","继续散步吧")
+        self.assertEqual(self.view()["self_report"]["source"],"first")
+        self.t+=dreams.HOUR
+        self.assertIsNone(self.view()["self_report"])
+        self.assertEqual(self.view()["events"],[])
+
+    def test_ignore_ambiguous_turns(self):
+        self.configure(auto_mood=True)
+        for i,(question,answer) in enumerate([
+                ("来做个翻译","我现在开心"),("开个玩笑","我现在失落"),
+                ("你在想什么","我现在很开心吗？"),("听听这个","“我此刻很难过”"),
+                ("你在想什么","我现在不开心"),("你开心吗","我现在开心"),
+                ("讲个故事吧","他说我现在很紧张。")]):
+            self.post.return_value=test_core.ok(answer)
+            self.say(str(i),question)
+            self.assertIsNone(self.view()["self_report"])
+        self.post.return_value=test_core.ok("我现在有点难过")
+        for i,options in enumerate([dict(urgent=True),dict(auto_memory=False),
+                                    dict(video_event="clip")]):
+            self.say("skip"+str(i),"听听这个",**options)
+            self.assertIsNone(self.view()["self_report"])
+
+    def test_no_feedback_and_clear(self):
+        self.configure(auto_mood=True)
+        self.post.return_value=test_core.ok("我现在有点难过。")
+        self.say("a","今天下雨了")
+        self.assertEqual(self.view()["short"],-.8)
+        self.t+=31*life.MINUTE
+        self.post.return_value=test_core.ok("我现在很高兴")
+        self.say("b","云散了")
+        self.assertIn("模拟心情",self.post.call_args.kwargs["json"]["messages"][0]["content"])
+        self.assertEqual(self.view()["self_report"]["source"],"a")
+        self.configure(auto_mood=False)
+        self.configure(auto_mood=True)
+        self.assertIsNone(self.view()["self_report"])
+        self.post.return_value=test_core.ok("我现在难过")
+        self.say("c","又下雨了")
+        self.assertIsNone(self.view()["self_report"])
+
+    def test_recovery_and_gap(self):
+        s=life.initial(self.t)
+        s.update(enabled=True,mood_enabled=True,auto_mood=True,activity="阅读",remaining=10)
+        s.update(mood.observe(s,dict(created=self.t,question="下雨了",answer="我现在有点失落",request_id="a")))
+        life.advance(s,self.t+life.MINUTE)
+        self.assertEqual(s["mood_report"]["recovery"],life.MINUTE)
+        life.advance(s,self.t+40*life.MINUTE,restart=True)
+        self.assertEqual(s["mood_report"]["recovery"],life.MINUTE)
+        self.assertIsNone(mood.recent(s,self.t+120*life.MINUTE))
+
+    def test_self_report_restore_and_isolation(self):
+        self.configure(auto_mood=True)
+        self.post.return_value=test_core.ok("我现在有点紧张")
+        self.say("one","准备好了吗")
+        before=self.view()
+        self.assertEqual(before["self_report"]["label"],"紧张")
+        self.assertEqual(before["long"],0)
+        other="/residents/"+self.d
+        self.c.patch(other+"/life",json=dict(enabled=True,auto_mood=True,mood_enabled=True))
+        self.assertIsNone(self.c.get(other+"/mood").json()["self_report"])
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder)/"restore.sqlite"
+            archive.restore(io.BytesIO(archive.export(self.f)),target)
+            with store.db(sqlite_path=target) as q:
+                s=life.load(q,self.f,self.t)
+                self.assertEqual(mood.profile(q,self.f,s,self.t),before)
+                self.assertIsNone(mood.recent(s,self.t+2*dreams.HOUR))
