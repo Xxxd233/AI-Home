@@ -1,3 +1,4 @@
+import httpx
 import json
 import os
 import subprocess
@@ -78,3 +79,87 @@ class Watching(unittest.TestCase):
         self.assertEqual(self.send("x?remember=true").status_code,502)
         self.assertEqual(self.send("x").status_code,409)
         self.assertEqual(self.c.get(self.url_video+"bookmarks").json(),[])
+
+    def shelf(self,**kw):
+        import hashlib
+        import screening
+        self.enterContext(patch("screening.now",side_effect=lambda:self.stamp))
+        self.cap(10000000)
+        settings=dict(enabled=True,auto_video=True,video_slots=2,video_microusd=1000000,
+                      interests=["绘画"],explore=False,share_daily=True)
+        settings.update(kw)
+        self.assertEqual(self.c.patch(self.path+"/life",json=settings).status_code,200)
+        digest=hashlib.sha256(self.clip).hexdigest()
+        base=self.path+"/screening/"
+        self.choose=lambda:self.c.post(base+"choose",json={"clips":[
+            dict(topic="阅读",digest="a"*64),dict(topic="绘画",digest=digest)]}).json()
+        self.play=lambda:self.c.post(base+"play/"+digest,content=self.clip,
+                                     headers={"content-type":"video/mp4"})
+        return digest
+
+    def test_shelf(self):
+        digest=self.shelf(reflect=True)
+        self.assertEqual(self.choose()["digest"],digest)
+        result=self.play()
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(self.play().status_code,409)
+        self.stamp+=7200000
+        self.assertIsNone(self.choose())
+        self.post.assert_called_once()
+        self.assertEqual(self.c.get(self.path+"/inbox").json()[0]["activity"],"观影")
+        with store.db() as q:
+            self.assertTrue(q("SELECT source FROM reflection WHERE resident=?",self.f))
+            self.assertFalse(q("SELECT source FROM reflection WHERE resident=?",self.d))
+
+    def test_shelf_limit(self):
+        self.shelf(video_microusd=1)
+        self.assertTrue(self.choose())
+        self.assertEqual(self.play().status_code,409)
+        self.post.assert_not_called()
+        self.assertEqual(self.view()["held_microusd"],0)
+
+    def test_shelf_stop(self):
+        self.shelf()
+        self.assertTrue(self.choose())
+        original=watching.decode
+        def stop(*args):
+            self.c.patch(self.path+"/life",json={"auto_video":False})
+            return original(*args)
+        with patch("watching.decode",side_effect=stop):
+            self.assertEqual(self.play().status_code,409)
+        self.post.assert_not_called()
+        self.assertIsNone(self.choose())
+
+    def test_local_shelf(self):
+        import tempfile
+        import video_shelf
+        from pathlib import Path
+        def handle(request):
+            if request.url.path.endswith("/choose"):
+                self.assertNotIn(b"private",request.content)
+                clips=json.loads(request.content)["clips"]
+                self.assertEqual(len(clips),1)
+                return httpx.Response(200,json=clips[0])
+            self.assertEqual(request.content,self.clip)
+            return httpx.Response(200,json={"status":"watched"})
+        with tempfile.TemporaryDirectory() as tmp, httpx.Client(
+                base_url="https://example.invalid/",transport=httpx.MockTransport(handle)) as client:
+            root=Path(tmp).resolve()
+            (root/"绘画").mkdir()
+            (root/"绘画"/"private.mp4").write_bytes(self.clip)
+            (root/"other.mp4").write_bytes(b"ignored")
+            self.assertEqual(video_shelf.offer(client,root),"已观看")
+
+    def test_late_stop_discards_answer(self):
+        self.shelf()
+        self.assertTrue(self.choose())
+        reply=self.post.return_value
+        def stop(*args,**kwargs):
+            self.c.patch(self.path+"/life",json={"auto_video":False})
+            return reply
+        self.post.side_effect=stop
+        self.assertEqual(self.play().json(),{"status":"interrupted"})
+        self.assertEqual(self.view()["spent_microusd"],120)
+        self.assertEqual(self.c.get(self.path+"/inbox").json(),[])
+        with store.db() as q:
+            self.assertFalse(q("SELECT 1 FROM turn WHERE resident=?",self.f))

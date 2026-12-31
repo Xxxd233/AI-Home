@@ -15,6 +15,7 @@ import spending
 
 # Deterministic local exchanges are explicitly labelled in shared_scene.
 DIALOGUE = {
+    "观影":("我刚看了一段视频的画面。你看短片会先注意什么？","我会先看看画面里有什么变化。"),
     "阅读": ("我刚读了会儿书。要是你来写故事，你想从哪儿开始？",
              "我想先写一扇没关好的门，让人好奇里面有什么。"),
     "散步": ("我刚散步回来。要是小屋门口能多一条小路，你想让它通到哪儿？",
@@ -27,6 +28,7 @@ DIALOGUE = {
                "我想试试薄荷，光是想想就有股清凉味。"),
 }
 ALTERNATES = {
+    "观影":("我刚看了几张视频画面。你喜欢慢镜头吗？","我喜欢能看清细节的镜头。"),
     "阅读": ("我刚看了会儿书，想做个书签。你会在上面画什么？",
              "我想画一盏灯，合上书就把灯藏起来。"),
     "散步": ("我刚散完步。要是路边能放张长椅，你会把它摆在哪儿？",
@@ -130,6 +132,8 @@ def schedule(candidates, lock, clock):
                 continue
             with store.db() as q:
                 states = ready_pair(q, guest, host, stamp)
+                if topic=="观影" and (not states or not states[guest]["video_discuss"] or not states[guest]["auto_video"]):
+                    continue
                 if not states or not (eligible(states[guest], day, stamp, topic, host)
                                       and eligible(states[host], day, stamp, topic, guest)):
                     continue
@@ -161,6 +165,8 @@ def active(q, item, stamp):
                                     or any(rooms.location(p) != item.host for p in item.people)):
         return None
     states = ready_pair(q, item.guest, item.host, stamp)
+    if states and item.topic=="观影" and not (states[item.guest]["video_discuss"] and states[item.guest]["auto_video"]):
+        return None
     rooms.expire_visit()
     return states if rooms.outing is item else None
 

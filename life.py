@@ -41,6 +41,10 @@ class Settings(BaseModel):
     peer_memory: bool | None=Field(default=None,strict=True)
     homecoming: bool | None=Field(default=None,strict=True)
     away_minutes: int | None=Field(default=None,ge=30,le=10080,strict=True)
+    video_discuss: bool | None=Field(default=None,strict=True)
+    auto_video: bool | None=Field(default=None,strict=True)
+    video_slots: int | None=Field(default=None,ge=0,le=10,strict=True)
+    video_microusd: int | None=Field(default=None,ge=0,le=10000000,strict=True)
     share_daily: bool | None=None
     share_model: bool | None=Field(default=None,strict=True)
     daily_share_calls: int | None=Field(default=None,ge=0,le=3,strict=True)
@@ -50,7 +54,7 @@ class Settings(BaseModel):
 
 
 def initial(stamp):
-    return dict(**interests.defaults(),share_daily=False,share_candidate=None,share=None,
+    return dict(**interests.defaults(),video_discuss=False,auto_video=False,video_slots=0,video_microusd=0,share_daily=False,share_candidate=None,share=None,
                 visit_peers=[],visit_door="auto",visit_provider="",visit_last=None,visit_topics={},
                 peer_memory=False,homecoming=False,away_minutes=360,away=None,recap=None,
                 share_model=False,daily_share_calls=0,daily_share_microusd=0,share_draft=None,
@@ -208,10 +212,12 @@ def configure(s,changes,stamp,*,paused=False,q=None):
     advance(s,stamp,q=q)
     # Never send an old draft under a new permission, price limit or activity policy.
     updated=changes.model_dump(exclude_none=True)
+    if updated:
+        s["video_version"]=s.get("video_version",0)+1
     if any(s.get(key)!=value for key,value in updated.items()
            if key not in ("auto_mood","mood_enabled","viewed_minutes","peer_memory","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):
         s.update(share_candidate=None,share_draft=None)
-    for key in ("natural_recall","stable_choices","plan_ahead","auto_mood","mood_enabled","auto_reflect","peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
+    for key in ("video_discuss","auto_video","video_slots","video_microusd","natural_recall","stable_choices","plan_ahead","auto_mood","mood_enabled","auto_reflect","peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
         if key in updated:
             s[key]=updated[key]
     if changes.visit_peers is not None:

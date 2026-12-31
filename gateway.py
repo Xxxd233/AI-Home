@@ -123,7 +123,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             # Commit a durable marker before sending a potentially billable request.
             with db() as q:
                 stamp=now()
-                needs_limit=phase in ("visit","vision","audio","video") or (phase in ("question","reflection") and run_id.startswith("auto-"))
+                needs_limit=phase in ("visit","vision","audio","video","screening") or (phase in ("question","reflection") and run_id.startswith("auto-"))
                 reserved,reason=spending.admit(q,p,body,stamp,require_limit=needs_limit)
                 status="budget_blocked" if reason else "pending"
                 q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,
@@ -216,12 +216,14 @@ def check_media_key(q, r, request_id):
         raise HTTPException(409, "该编号已使用，请核对调用记录")
 
 
-def media_call(r, request_id, messages, route, phase):
-    """The resident lock spans key check and dispatch. Never fall back across providers."""
+def media_call(r, request_id, messages, route, phase, *, authorize=None):
+    """Interactive calls hold the resident lock. Background calls supply a final authorization check."""
     from fastapi import HTTPException
     admission_day = spending.day_bounds(now())[0]
 
     def allowed():
+        if authorize is not None:
+            return authorize(admission_day)
         with db() as q:
             stamp = now()
             return (spending.day_bounds(stamp)[0] == admission_day
