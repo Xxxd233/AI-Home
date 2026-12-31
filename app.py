@@ -1,3 +1,4 @@
+import watching
 import hearing
 import vision
 from fastapi import Request
@@ -84,7 +85,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.8.3",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.8.4",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -1119,3 +1120,18 @@ async def audio_conversation(request:Request,r:str,key:str,tone:bool=False,
                              save_turn:bool=False):
     return await hearing.receive(request,r,key,lock,get,tone,
                                  chat=(context_id,memory_source,save_turn))
+
+
+@app.post("/residents/{r}/video/{key}")
+async def watch_video(request:Request,r:str,key:str,sound:bool=False,remember:bool=False):
+    return await watching.receive(request,r,key,lock,get,sound,remember)
+
+
+@app.get("/residents/{r}/video/bookmarks")
+def video_bookmarks(r:str):
+    with db() as q:
+        get(q,r)
+        rows=q("""SELECT request_id,options FROM chat_options WHERE resident=?
+                  AND request_id LIKE 'video!_%' ESCAPE '!'""",r)
+        return [dict(source=row["request_id"],link=link) for row in rows
+                if (link:=json.loads(row["options"]).get("bookmark"))]
