@@ -123,7 +123,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             # Commit a durable marker before sending a potentially billable request.
             with db() as q:
                 stamp=now()
-                needs_limit=phase=="visit" or (phase in ("question","reflection") and run_id.startswith("auto-"))
+                needs_limit=phase in ("visit","vision") or (phase in ("question","reflection") and run_id.startswith("auto-"))
                 reserved,reason=spending.admit(q,p,body,stamp,require_limit=needs_limit)
                 status="budget_blocked" if reason else "pending"
                 q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,

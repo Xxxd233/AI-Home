@@ -1,3 +1,5 @@
+import vision
+from fastapi import Request
 import mood
 import budget
 import gateway
@@ -81,7 +83,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.7.8",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.8.0",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -1091,3 +1093,8 @@ def self_profile(r:str):
         return dict(enabled=state["enabled"] and state["growth"],
                     stable_choices=state["stable_choices"],
                     influences=growth.influences(state,profile),**profile)
+
+
+@app.post("/residents/{r}/vision/{key}")
+async def describe_image(request:Request,r:str,key:str):
+    return await vision.receive(request,r,key,lock,get)
