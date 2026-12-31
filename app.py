@@ -84,7 +84,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.8.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.8.3",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -1111,3 +1111,11 @@ async def image_conversation(request:Request,r:str,key:str,context_id:str|None=N
 @app.post("/residents/{r}/audio/{key}")
 async def transcribe_audio(request:Request,r:str,key:str,tone:bool=False):
     return await hearing.receive(request,r,key,lock,get,tone)
+
+
+@app.post("/residents/{r}/audio/{key}/chat")
+async def audio_conversation(request:Request,r:str,key:str,tone:bool=False,
+                             context_id:str|None=None,memory_source:str|None=None,
+                             save_turn:bool=False):
+    return await hearing.receive(request,r,key,lock,get,tone,
+                                 chat=(context_id,memory_source,save_turn))

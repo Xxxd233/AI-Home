@@ -81,3 +81,52 @@ class Hearing(unittest.TestCase):
         self.assertEqual(self.send().status_code,503)
         self.assertEqual(self.send().status_code,409)
         self.post.assert_called_once()
+
+    def test_reply_privacy(self):
+        self.cap(1000000)
+        self.post.return_value=test_core.ok(json.dumps(dict(
+            transcript="我没事",tone_guess="似乎有点轻",reply="好，我在。")))
+        result=self.send(key="talk/chat?tone=true").json()
+        self.assertIsNone(result["source"])
+        self.assertEqual(result["reply"],"好，我在。")
+        self.assertEqual(self.send(key="talk").status_code,409)
+        with store.db() as q:
+            self.assertFalse(q("SELECT 1 FROM turn WHERE resident=?",self.f))
+        saved=self.send(key="save/chat?tone=true&save_turn=true").json()
+        with store.db() as q:
+            row,=q("SELECT * FROM turn WHERE resident=?",self.f)
+            self.assertEqual(row["request_id"],saved["source"])
+            self.assertNotIn("似乎有点轻",str(row))
+            self.assertFalse(q("SELECT 1 FROM memory WHERE resident=?",self.f))
+
+    def test_selected_context(self):
+        from home_memory import Note, save_note
+        self.cap(1000000)
+        with store.db() as q:
+            for n,(r,key) in enumerate([(self.f,"selected"),(self.f,"note"),(self.d,"secret")],1):
+                q("INSERT INTO turn VALUES(?,?,?,?,?,?,?,?)",r,key,n,key,"reply","mock","[]",self.stamp)
+            save_note(q,self.f,Note(topic="颜色",source="note",fact="深绿色"),self.stamp)
+            save_note(q,self.d,Note(topic="颜色",source="secret",fact="深蓝色"),self.stamp)
+        self.assertEqual(self.send(key="a/chat?context_id=secret").status_code,404)
+        self.assertEqual(self.send(key="a/chat?memory_source=secret").status_code,409)
+        self.post.assert_not_called()
+        self.post.return_value=test_core.ok('{"transcript":"你好","tone_guess":null,"reply":"你好呀"}')
+        response=self.send(key="a/chat?context_id=selected&memory_source=note&save_turn=true")
+        self.assertEqual(response.status_code,200,response.text)
+        body=self.post.call_args.kwargs["json"]
+        text=body["messages"][1]["content"][0]["text"]
+        self.assertIn("selected",text)
+        self.assertIn("深绿色",text)
+        self.assertNotIn("深蓝色",text)
+        self.assertNotIn("tools",body)
+        with store.db() as q:
+            save_note(q,self.f,Note(topic="颜色",source="note",fact=""),self.stamp)
+        self.assertEqual(self.send(key="b/chat?memory_source=note").status_code,409)
+        self.post.assert_called_once()
+
+    def test_unclear(self):
+        self.cap(1000000)
+        self.post.return_value=test_core.ok('{"transcript":"","tone_guess":null,"reply":"猜测内容"}')
+        result=self.send(key="a/chat?save_turn=true").json()
+        self.assertIn("没听清",result["reply"])
+        self.assertIsNone(result["source"])
