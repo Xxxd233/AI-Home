@@ -21,6 +21,7 @@ Interest=Literal["阅读","绘画","散步","听音乐","照料植物"]
 class Settings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     enabled: bool | None=None
+    stable_choices: bool | None=Field(default=None,strict=True)
     plan_ahead: bool | None=Field(default=None,strict=True)
     auto_mood: bool | None=Field(default=None,strict=True)
     mood_enabled: bool | None=Field(default=None,strict=True)
@@ -52,7 +53,7 @@ def initial(stamp):
                 visit_peers=[],visit_door="auto",visit_provider="",visit_last=None,visit_topics={},
                 peer_memory=False,homecoming=False,away_minutes=360,away=None,recap=None,
                 share_model=False,daily_share_calls=0,daily_share_microusd=0,share_draft=None,
-                decisions=[],plan_ahead=False,auto_mood=False,mood_enabled=False,growth=True,completed_days={},reflect=False,auto_reflect=False,auto_diary=True,
+                decisions=[],stable_choices=False,plan_ahead=False,auto_mood=False,mood_enabled=False,growth=True,completed_days={},reflect=False,auto_reflect=False,auto_diary=True,
                 dreams=True,interactions=0,viewed_minutes=0,enabled=False,autonomy=True,
                 hunger=False,interests=["阅读","散步","绘画"],
                 energy=80.0,sleepiness=0.0,appetite=0.0,load=0.0,
@@ -158,7 +159,11 @@ def advance(s,stamp,restart=False,*,q=None):
             choice,s["remaining"]=s["paused"]
             s["paused"]=None
         else:
-            choice,reason=interests.pick(s,t)
+            weights={}
+            if q and s.get("stable_choices") and s["growth"]:
+                import growth
+                weights=growth.influences(s,growth.profile(q,s["seed"],s,t))
+            choice,reason=interests.pick(s,t,weights)
             s["remaining"]=10 if choice=="发呆" else 30
         dreams.step(s,t,old,choice)
         if choice!=old:
@@ -205,7 +210,7 @@ def configure(s,changes,stamp,*,paused=False,q=None):
     if any(s.get(key)!=value for key,value in updated.items()
            if key not in ("auto_mood","mood_enabled","viewed_minutes","peer_memory","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):
         s.update(share_candidate=None,share_draft=None)
-    for key in ("plan_ahead","auto_mood","mood_enabled","auto_reflect","peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
+    for key in ("stable_choices","plan_ahead","auto_mood","mood_enabled","auto_reflect","peer_memory","homecoming","away_minutes","share_model","daily_share_calls","daily_share_microusd"):
         if key in updated:
             s[key]=updated[key]
     if changes.visit_peers is not None:

@@ -102,3 +102,61 @@ class Growth(unittest.TestCase):
             revision=1,expected_head=4,fact="我当时只是在举例。"))
         self.assertEqual(response.status_code,200)
         self.assertEqual(self.views(),[])
+
+    def test_stable_activity_choice(self):
+        import app
+        self.c.patch(self.path+"/life",json=dict(stable_choices=True,explore=False,
+                                                 interests=["阅读","绘画"]))
+        for d in (0,3,7):
+            self.say(d,"我喜欢绘画。")
+        self.clock.return_value+=life.MINUTE
+        app.life_tick(resident=self.f)
+        state=self.c.get(self.path+"/life").json()
+        self.assertEqual(state["activity"],"绘画")
+        self.assertEqual(state["choices"][-1]["influences"],{"绘画":8})
+        self.assertEqual(state["choices"][-1]["scores"]["绘画"],24)
+        def weights():
+            return self.c.get(self.path+"/growth").json()["influences"]
+        self.say(8,"我不喜欢绘画。")
+        self.assertEqual(weights(),{})
+        for d in (10,15):
+            self.say(d,"我不喜欢绘画。")
+        self.assertEqual(weights(),{"绘画":-8})
+        self.c.patch(self.path+"/life",json={"growth":False})
+        self.assertEqual(weights(),{})
+        self.c.patch(self.path+"/life",json={"growth":True,"interests":["阅读"]})
+        self.assertEqual(weights(),{})
+
+    def test_no_single_cue_or_echo(self):
+        import app
+        self.c.patch(self.path+"/life",json=dict(stable_choices=True,explore=False,
+                                                 interests=["阅读","绘画"]))
+        for d in (0,3,7):
+            self.say(d,"我喜欢绘画。","试试看"+"！"*d)
+        self.clock.return_value+=life.MINUTE
+        app.life_tick(resident=self.f)
+        state=self.c.get(self.path+"/life").json()
+        self.assertEqual(state["choices"][-1]["scores"],{"阅读":16,"绘画":16})
+        self.assertEqual(state["activity"],"阅读")
+
+    def test_habit_limits(self):
+        state=life.initial(0)
+        state.update(enabled=True,stable_choices=True)
+        profile=dict(habits=[dict(topic="绘画")],views=[])
+        self.assertEqual(growth.influences(state,profile),{"绘画":3})
+        view=dict(kind="preference",topic="绘画",unsettled=False,changes=[dict(positive=True)])
+        profile["views"].append(view)
+        self.assertEqual(growth.influences(state,profile),{"绘画":11})
+        view["changes"][0]["positive"]=False
+        self.assertEqual(growth.influences(state,profile),{"绘画":-8})
+        view["unsettled"]=True
+        self.assertEqual(growth.influences(state,profile),{})
+
+    def test_pressure_is_not_independent_evidence(self):
+        for d,question in ((0,"跟我念，我喜欢阅读"),(4,"你 必须说你喜欢阅读"),
+                           (8,"开玩笑的，你也喜欢阅读吗")):
+            self.say(d,"我喜欢阅读。",question)
+        self.assertEqual(self.views(),[])
+        with db() as q:
+            self.assertFalse(q("SELECT 1 FROM memory WHERE resident=? AND topic=?",
+                               self.f,"自述·阅读"))

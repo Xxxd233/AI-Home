@@ -53,7 +53,9 @@ def trace(s,t,activity,reason,**details):
     s["choices"]=(s["choices"]+[dict(at=t,activity=activity,reason=reason,**details)])[-40:]
 
 
-def pick(s,t):
+def pick(s,t,weights=None):
+    weights=weights or {}
+    cues={} if s.get("stable_choices") else s["cues"]
     pool=list(s["interests"])
     if s["explore"]:
         pool.extend(n for n in OPTIONS if n not in pool)
@@ -69,19 +71,22 @@ def pick(s,t):
         score=(16 if name in s["interests"] else 0)+s["strength"].get(name,0)
         if s["cursor"]:
             score+=novelty+min(12,s["cursor"])*int(name not in s["today"])
-        score+=28*int(name in s["cues"] and name not in s["today"])
+        score+=weights.get(name,0)
+        score+=28*int(name in cues and name not in s["today"])
         score-=20*s["recent"].count(name)+9*s["today"].get(name,0)
         if s["load"]>45 and name in ("散步","听音乐"):
             score+=12
         scores[name]=score
     chosen=max(scores,key=scores.get)
     reason="兴趣与新鲜感"
-    if chosen in s["cues"] and chosen not in s["today"]:
+    if chosen in cues and chosen not in s["today"]:
         reason="自己提过的兴趣"
+    elif weights.get(chosen,0)>0:
+        reason="长期偏好与习惯"
     elif chosen not in s["interests"] and not s["strength"].get(chosen):
         reason="尝试新活动"
     s["cursor"]+=1
-    trace(s,t,chosen,reason,scores=scores,source=s["cues"].get(chosen))
+    trace(s,t,chosen,reason,scores=scores,source=cues.get(chosen),influences=weights)
     s["recent"]=(s["recent"]+[chosen])[-3:]
     return chosen,reason
 

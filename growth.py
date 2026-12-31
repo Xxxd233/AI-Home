@@ -11,6 +11,14 @@ VALUES=("守信","诚实","自由","独处","合作","公平","好奇心","创�
 SELF_QUERY=re.compile(r"最近有什么习惯|你有什么习惯|你怎么看自己|你觉得自己|你看重什么|你最在意什么|你的价值观|你有什么变化|你有什么爱好")
 
 
+def prompted(question):
+    # Reject explicit requests to agree or recite a preference, including old notes.
+    compact=re.sub(r"[\W_]+","",question)
+    return bool(SELF_QUERY.search(compact) or interests.fictional(compact) or
+                re.search(r"开玩笑|逗你|跟我说|跟我念|照着念|同意我|顺着我|你必须|你应该喜欢|"
+                          r"你要喜欢|你得喜欢|承认你|说你喜欢|说你不喜欢|回答我喜欢",compact))
+
+
 def statement(text):
     text=text.strip().rstrip("。！!")
     match=re.fullmatch(r"我(?:现在|最近)?(喜欢|不喜欢|不再喜欢)(.+)",text)
@@ -38,7 +46,7 @@ def derive(rows,today):
     seen=set()
     for row in rows:
         parsed=statement(row["answer"])
-        if not parsed or SELF_QUERY.search(row["question"]) or interests.fictional(row["question"]):
+        if not parsed or prompted(row["question"]):
             continue
         day=life.local(row["created"]).date()
         if not 0<=(today-day).days<PERIOD:
@@ -99,9 +107,7 @@ def observe(q,r,turn):
     """Capture at most one narrow, standalone self-statement per topic and local day."""
     from home_memory import Note, save_note
     parsed=statement(turn["answer"])
-    if not parsed or len(turn["answer"])>80 or SELF_QUERY.search(turn["question"]):
-        return
-    if interests.fictional(turn["question"]):
+    if not parsed or len(turn["answer"])>80 or prompted(turn["question"]):
         return
     _,name,_=parsed
     topic="自述·"+name
@@ -114,3 +120,22 @@ def observe(q,r,turn):
             return
     save_note(q,r,Note(topic=topic,fact=turn["answer"].strip(),kind="spoken",speaker="assistant",
                        excerpt=turn["answer"].strip(),source=turn["request_id"]),turn["created"])
+
+
+def influences(state, profile):
+    """Bounded nudges, never permission to expand the activity pool."""
+    if not (state["enabled"] and state["growth"] and state.get("stable_choices")):
+        return {}
+    weights = {habit["topic"]: 3 for habit in profile["habits"]}
+    for view in profile["views"]:
+        if view["kind"] != "preference":
+            continue
+        name = view["topic"]
+        if view["unsettled"]:
+            weights.pop(name, None)
+        elif view["changes"][-1]["positive"]:
+            weights[name] = 8 + weights.get(name, 0)
+        else:
+            weights[name] = -8
+    return {name: value for name, value in weights.items()
+            if state["explore"] or name in state["interests"]}

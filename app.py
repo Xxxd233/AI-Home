@@ -81,7 +81,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.7.6",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.7.7",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -1083,5 +1083,7 @@ def self_profile(r:str):
         get(q,r)
         stamp=now()
         state=life.load(q,r,stamp)
+        profile=growth.profile(q,r,state,stamp)
         return dict(enabled=state["enabled"] and state["growth"],
-                    **growth.profile(q,r,state,stamp))
+                    stable_choices=state["stable_choices"],
+                    influences=growth.influences(state,profile),**profile)
