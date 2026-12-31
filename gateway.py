@@ -123,7 +123,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             # Commit a durable marker before sending a potentially billable request.
             with db() as q:
                 stamp=now()
-                needs_limit=phase in ("visit","vision") or (phase in ("question","reflection") and run_id.startswith("auto-"))
+                needs_limit=phase in ("visit","vision","audio") or (phase in ("question","reflection") and run_id.startswith("auto-"))
                 reserved,reason=spending.admit(q,p,body,stamp,require_limit=needs_limit)
                 status="budget_blocked" if reason else "pending"
                 q("""INSERT INTO attempt(resident,request_id,provider,model,status,ms,created,run_id,
@@ -206,3 +206,33 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
     if blocked:
         raise BudgetBlocked(blocked)
     raise Unavailable
+
+
+def check_media_key(q, r, request_id):
+    from fastapi import HTTPException
+    if q("""SELECT 1 FROM attempt WHERE resident=? AND request_id=?
+            AND status NOT IN ('budget_blocked','cancelled','unconfigured','cooldown')
+            LIMIT 1""", r, request_id):
+        raise HTTPException(409, "该编号已使用，请核对调用记录")
+
+
+def media_call(r, request_id, messages, route, phase):
+    """The resident lock spans key check and dispatch. Never fall back across providers."""
+    from fastapi import HTTPException
+    admission_day = spending.day_bounds(now())[0]
+
+    def allowed():
+        with db() as q:
+            stamp = now()
+            return (spending.day_bounds(stamp)[0] == admission_day
+                    and spending.permits_dispatch(q, stamp, require_limit=True))
+
+    try:
+        return generate(r, request_id, messages, only=route,
+                        phase=phase, before_send=allowed)
+    except BudgetBlocked as exc:
+        raise HTTPException(409, spending.REASONS.get(str(exc), "请先启用全屋预算")) from None
+    except (Cancelled, Unconfirmed):
+        raise HTTPException(409, "调用被取消或待核对，请查看账本") from None
+    except Unavailable:
+        raise HTTPException(503, "指定媒体线路暂不可用") from None
