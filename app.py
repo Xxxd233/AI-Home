@@ -81,7 +81,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.7.7",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.7.8",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -178,6 +178,7 @@ def records(r:str,kind:str):
         return q(f"SELECT * FROM {kind} WHERE resident=? ORDER BY {order[kind]} DESC LIMIT 100",r)
 
 class Lookup(BaseModel):
+    natural:bool=Field(default=False,strict=True)
     text:str=Field(min_length=1,max_length=4096,pattern=r"\S")
     person:str|None=Field(default=None,min_length=1,max_length=48)
     related:bool=False
@@ -189,7 +190,7 @@ class Lookup(BaseModel):
 def search_memory(r:str,x:Lookup):
     with db() as q:
         get(q,r)
-        return recall(q,r,x.text,person=x.person,related=x.related,limit=x.limit,budget=x.budget)
+        return recall(q,r,x.text,natural_at=now() if x.natural else None,person=x.person,related=x.related,limit=x.limit,budget=x.budget)
 
 
 TOOL={"type":"function","function":{"name":"recall","description":"查找自己的记忆，输入主题词",
@@ -232,8 +233,9 @@ def chat(r:str,x:Chat):
                     raise HTTPException(422,"Invalid resolution")
             history=q("SELECT * FROM turn WHERE resident=? ORDER BY ordinal DESC LIMIT 8",r)
             scope=window(x.text)
-            notes=recall(q,r,x.text,bounds=scope)
             living=life.load(q,r,started)
+            natural_at=started if living["natural_recall"] else None
+            notes=recall(q,r,x.text,bounds=scope,natural_at=natural_at)
             self_view=""
             if (living["enabled"] and living["growth"] and not x.urgent and
                     growth.SELF_QUERY.search(x.text)):
@@ -282,6 +284,8 @@ def chat(r:str,x:Chat):
         hint=rel.guidance(state,x.text)
         if hint:
             messages[0]["content"]+="\n关系参考（仅代表我自己的视角）"+hint
+        if natural_at is not None:
+            messages[0]["content"]+="\n记忆中的转述、推测和我说过的话不等于亲历。不同记录也可能是后来发生了变化。细节模糊时不要编造，必要时先向对方核实。"
         for t in reversed(history):
             messages.extend([dict(role="user",content=t["question"]),dict(role="assistant",content=t["answer"])])
         messages.append(dict(role="user",content=json.dumps({"记忆":notes,"消息":x.text},ensure_ascii=False)))
@@ -303,7 +307,7 @@ def chat(r:str,x:Chat):
                 except (ValueError,TypeError,KeyError,IndexError):
                     raise HTTPException(502,"Invalid tool call")
                 with db() as q:
-                    results=recall(q,r,topic,bounds=scope if scope[0] is not None or scope[2] else None,related=True)
+                    results=recall(q,r,topic,natural_at=natural_at,bounds=scope if scope[0] is not None or scope[2] else None,related=True)
                 refs.extend(results)
                 messages.extend([dict(role="assistant",content=msg.get("content"),tool_calls=calls),
                     dict(role="tool",tool_call_id=call["id"],content=json.dumps(results,ensure_ascii=False))])

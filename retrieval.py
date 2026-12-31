@@ -71,7 +71,7 @@ def window(text, instant=None):
     return ms(start),ms(end),first
 
 
-def candidates(q, resident, bounds, *, topic=None, spoken=False):
+def candidates(q, resident, bounds, *, topic=None, spoken=False, compare=False):
     lo,hi,first = bounds
     dated = lo is not None
     params = [resident]
@@ -86,6 +86,7 @@ def candidates(q, resident, bounds, *, topic=None, spoken=False):
         params.extend([lo,hi])
     # Retirement invalidates the entire preceding history. Dreams cannot mask reality.
     # Same-source corrections replace earlier readings even in historical queries.
+    difference = "MIN(fact) OVER(PARTITION BY topic) <> MAX(fact) OVER(PARTITION BY topic)" if compare else "0"
     direction = "ASC" if first else "DESC"
     return q(f"""WITH eligible AS (
       SELECT m.topic,m.revision,m.source,m.fact,t.created AS event_ms,t.ordinal,
@@ -99,7 +100,8 @@ def candidates(q, resident, bounds, *, topic=None, spoken=False):
           AND z.topic=m.topic AND z.revision>m.revision AND z.fact='')
         {topic_filter} {date_filter}
     ), ranked AS (
-      SELECT *,ROW_NUMBER() OVER(PARTITION BY topic ORDER BY
+      SELECT *,{difference} AS differs,
+        ROW_NUMBER() OVER(PARTITION BY topic ORDER BY
         event_ms {direction}, ordinal {direction}, revision DESC) AS pos
       FROM eligible WHERE correction=1
     ) SELECT * FROM ranked WHERE pos=1 {output_filter}""",*params)
@@ -157,10 +159,34 @@ def fade(row, now_ms):
     return round((12-2*importance)*(1-2**(-age_days/(30+15*importance))))
 
 
-def search(q,r,text,*,bounds=None,person=None,related=False,limit=6,budget=2000):
+def recollection(row, now_ms):
+    """Render a derived view only. Different wording is not proof of contradiction."""
+    origin = {"reported":"对方告诉我的", "spoken":"我说过的话",
+              "inference":"我的推测", "legacy":"来源未分类"}[row["kind"]]
+    days = max(0,now_ms-row["event_ms"]) // 86400000
+    threshold = 30 + 15*(row["importance"] or 0)
+    stage = "清晰"
+    fact = row["fact"]
+    if days >= 3*threshold:
+        stage = "主题"
+        fact = "我只记得这个话题，细节已经模糊了。"
+    elif days >= threshold:
+        stage = "片段"
+        # Never keep half a claim. Only preserve an explicit standalone feeling.
+        feeling = re.search(r"(?:^|[。！？])(我当时(?:很|有点|特别)?(?:开心|高兴|紧张|着急|难过|害怕|失落|安心|兴奋|生气|感动))[。！]?$",fact)
+        fact = "我还有些印象，但细节需要核实。"
+        if feeling and row["kind"]=="spoken" and row["fact"].strip()==row["excerpt"].strip():
+            fact = feeling[1]+"，其他细节我记不清了。"
+    if row["differs"]:
+        stage = "待核实"
+        fact = "我对这件事有不同的记录，可能记错了，也可能后来有变化。我想先确认一下。"
+    return dict(fact=fact,origin=origin,clarity=stage)
+
+
+def search(q,r,text,*,bounds=None,person=None,related=False,limit=6,budget=2000,natural_at=None):
     query = norm(text)
     bounds = bounds or window(query)
-    rows = candidates(q,r,bounds)
+    rows = candidates(q,r,bounds,compare=natural_at is not None and not bounds[2])
     tokens = grams(query)
     people = {norm(person)} if person else set()
     for row in rows:
@@ -197,6 +223,8 @@ def search(q,r,text,*,bounds=None,person=None,related=False,limit=6,budget=2000)
         view={k:row[k] for k in ("topic","fact","kind","source","revision","event_ms","score","reasons")}
         view["event_date"]=datetime.fromtimestamp(row["event_ms"]/1000,
             ZoneInfo(os.getenv("HOME_TIMEZONE","Asia/Shanghai"))).date().isoformat()
+        if natural_at is not None:
+            view.update(recollection(row,natural_at))
         size=len(json.dumps(view,ensure_ascii=False))+2
         if used+size>budget:
             continue

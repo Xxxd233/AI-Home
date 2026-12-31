@@ -94,3 +94,48 @@ class Retrieval(unittest.TestCase):
             with self.subTest(text=text):
                 rows=self.lookup(text.replace("昨天","2025-01-01"))
                 self.assertEqual(rows[0]["topic"] if rows else None,expected)
+
+    def test_uncertain_distinct_sources(self):
+        self.seed(self.f,"饮料","红茶","2026-01-01T10:00")
+        for d in (2,3):
+            self.seed(self.f,"饮料","绿茶",f"2026-01-0{d}T10:00")
+        item=self.lookup("饮料",natural=True)[0]
+        self.assertEqual(item["clarity"],"待核实")
+        self.assertNotIn("绿茶",item["fact"])
+        self.assertEqual(self.lookup("饮料")[0]["fact"],"绿茶")
+        self.assertNotEqual(self.lookup("第一次饮料",natural=True)[0]["clarity"],"待核实")
+
+    def test_aging_preview_and_correction(self):
+        a=self.seed(self.f,"饮料","红茶","2026-01-01T10:00")
+        with db() as q:
+            save_note(q,self.f,Note(topic="饮料",fact="绿茶",source=a),1234)
+        self.seed(self.d,"饮料","咖啡","2026-01-01T10:00")
+        self.seed(self.f,"饮料","我梦见蓝茶","2026-01-02T10:00",kind="dream",excerpt="样本")
+        stamp=self.lookup("饮料")[0]["event_ms"]
+        for days,stage in ((29,"清晰"),(30,"片段"),(90,"主题")):
+            with patch("app.now",return_value=stamp+days*86400000):
+                item=self.lookup("饮料",natural=True)[0]
+                self.assertEqual(item["clarity"],stage)
+                self.assertEqual("绿茶" in item["fact"],days<30)
+        self.assertEqual(self.lookup("饮料")[0]["fact"],"绿茶")
+
+    def test_explicit_feeling_only(self):
+        from retrieval import recollection
+        fact="我画了一条鱼。我当时很开心。"
+        row=dict(fact=fact,excerpt=fact,kind="spoken",event_ms=0,importance=0,differs=False)
+        self.assertIn("很开心",recollection(row,31*86400000)["fact"])
+        row["kind"]="inference"
+        self.assertNotIn("很开心",recollection(row,31*86400000)["fact"])
+        row["importance"]=5
+        self.assertEqual(recollection(row,90*86400000)["clarity"],"清晰")
+
+    def test_chat_natural_recall(self):
+        self.seed(self.f,"饮料","红茶","2026-01-01T10:00")
+        self.seed(self.f,"饮料","绿茶","2026-01-02T10:00")
+        self.assertEqual(self.c.patch(self.path+"/life",json=dict(natural_recall=True)).status_code,200)
+        with patch("gateway.httpx.post",return_value=test_core.ok("我先确认一下。")) as post:
+            answer=self.c.post(self.path+"/chat",json=dict(request_id="verify",text="饮料"))
+            self.assertEqual(answer.status_code,200,answer.text)
+            msg=post.call_args.kwargs["json"]["messages"][-1]["content"]
+            self.assertIn("待核实",msg)
+            self.assertNotIn("绿茶",msg)
