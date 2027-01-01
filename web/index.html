@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self';base-uri 'none';form-action 'none';object-src 'none'">
+<title>AI 小屋 · 回家</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="home.js"></script>
+<main id="entry">
+<figure>
+<svg viewBox="0 0 420 390" aria-hidden="true">
+<circle cx="210" cy="197" r="165" fill="#f6e7bd"/>
+<circle cx="307" cy="94" r="38" fill="#f9b363"/>
+<path fill="#b5c9a0" d="M31 265Q95 153 194 230T397 231L346 300H53Z"/>
+<ellipse cx="208" cy="302" rx="186" ry="36" fill="#84ae91"/>
+<g stroke-linejoin="round" stroke-linecap="round" stroke="#254e49" stroke-width="5">
+<path fill="#508479" d="M40 276l26-54H51l28-60 25 60H91l25 54ZM312 287l28-63h-13l30-70 28 70h-13l23 63Z"/>
+<path fill="#bc7748" d="M265 143V76h31v77"/>
+<path fill="#fff5d9" d="M90 301V196l89-88 87 90v103Z"/>
+<path fill="#e6ac6d" d="M266 301V196h65v105Z"/>
+<path fill="#357568" d="M68 205l111-116h90l86 116h-94l-82-86-82 86Z"/>
+<path fill="none" d="M179 89l106 116m-64-98h60m-43 22h59m-39 23h58m-38 24h55"/>
+<path fill="#c97946" d="M148 301v-54a31 31 0 0162 0v54Z"/>
+<circle cx="195" cy="265" r="4" fill="#ffc666"/>
+<circle cx="179" cy="178" r="21" fill="#ffcd66"/>
+<path d="M179 158v40m-20-20h40"/>
+<path fill="#ffe49d" d="M280 227h36v40h-36Z"/>
+<path d="M298 227v40m-18-20h36"/>
+<path fill="#689b71" d="M63 306q-16-36 18-29 17-47 37 0 32-3 16 29ZM237 305q-12-25 11-25 12-30 28 0 27-11 23 25Z"/>
+<path stroke="#fff" stroke-width="9" fill="none" d="M279 57q-5-16-32-15t-35-23"/>
+</g>
+<path stroke="#ffe4ad" stroke-width="8" stroke-linecap="round" d="M169 310h21m-11 11h28m-11 11h39"/>
+<path fill="#fff" d="M50 113q0-18 19-18 15-36 44-6 23-4 29 24Z"/>
+</svg>
+</figure>
+<form id="login">
+<b>AI HOME　/　小屋</b><h1>欢迎回家</h1>
+<p>用屋主口令进入，看看大家今天过得怎么样。</p>
+<label>屋主口令<input id="token" type="password" autocomplete="off" required placeholder="输入 HOME_TOKEN"></label>
+<button>进入小屋　→</button>
+<small>口令仅在当前页面使用，刷新后需重新输入。</small>
+</form>
+</main>
+<main id="house" hidden>
+<header><b>AI 小屋</b><select id="resident" aria-label="当前居民"></select><button id="add">＋ 入住</button><button id="exit">退出</button></header>
+<nav><button>聊天</button><button>记忆</button><button>生活</button><button>全屋开销</button></nav>
+<section id="panel"></section>
+</main>
+<aside role="alert" hidden></aside>
+</html>

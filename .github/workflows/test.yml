@@ -22,6 +22,8 @@ jobs:
       - run: python -m unittest -v
         env:
           TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+      - run: pip install playwright
+      - run: python browser_smoke.py
   windows:
     runs-on: windows-latest
     steps:

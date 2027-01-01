@@ -1,0 +1,41 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#f7f5ed;color:#244842;font:16px/1.6 system-ui,sans-serif;display:grid;min-height:100dvh;place-items:center;padding:3vw}
+main{background:#fffefa;border-radius:28px;box-shadow:0 14px 65px #284d4114;width:min(930px,94vw);overflow:hidden}
+#entry{display:grid;grid-template-columns:1fr 1fr}
+figure{margin:0;background:#d7e9db;display:grid;place-items:center}
+svg{width:94%}
+form{display:grid;gap:16px;padding:clamp(24px,5vw,68px)}
+b{letter-spacing:2px;color:#327766}
+h1,h2,p{margin:0}
+h1{font-size:36px}
+p,small{color:#617572}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid #cedbd4;background:white;padding:10px 14px;border-radius:13px;min-width:0}
+button{cursor:pointer;background:#edf4ee;border:none;font-weight:600}
+button:hover{filter:brightness(.94)}
+button:disabled{opacity:.6;cursor:wait}
+button.active,form button{color:white;background:#236354}
+input,textarea{width:100%;display:block;margin-top:5px}
+#house{height:min(90dvh,840px);display:flex;flex-direction:column}
+header,nav,.row,.item{display:flex;align-items:center;gap:8px;padding:15px 24px}
+header b,.item span{margin-right:auto}
+select{max-width:35%}
+nav{padding-top:0;border-bottom:1px solid #edf1eb}
+nav button{flex:1}
+section{overflow:auto;padding:22px;flex:1}
+.chat{display:flex;flex-direction:column;padding:0}
+#history{overflow:auto;flex:1;padding:20px}
+article{padding:13px 18px;background:#f1f5ee;border-radius:16px;margin-bottom:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat article{width:fit-content;max-width:88%}
+.mine{margin-left:auto;background:#ffebd1}
+.row{align-items:stretch}
+.row button{flex:none}
+.row textarea,.row input{margin:0;resize:none}
+.item{border-bottom:1px solid #eee;padding:14px 0;overflow-wrap:anywhere}
+aside{position:fixed;bottom:12px;max-width:94vw;padding:12px 22px;border-radius:16px;background:#843e29;color:white;pointer-events:none}
+@media(max-width:650px){
+body{padding:0}#entry{grid-template-columns:1fr;margin:12px 0}svg{height:24dvh}
+#house{height:100dvh;width:100vw;border-radius:0}
+header,nav,.row{padding:10px;gap:5px}button,select{padding:9px 8px;font-size:14px}
+section{padding:15px}header b{letter-spacing:0}nav button{white-space:nowrap}
+}

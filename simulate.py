@@ -56,6 +56,15 @@ def worker(days):
     import gateway
     import retrieval
     import store
+    # Only this isolated, disposable worker may skip durability syncs.
+    import sqlite3
+    connect = sqlite3.connect
+    def lab_connect(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.execute("PRAGMA synchronous=OFF")
+        conn.execute("PRAGMA journal_mode=MEMORY")
+        return conn
+    sqlite3.connect = lab_connect
 
     start=int(datetime(2030,1,1,1,tzinfo=timezone.utc).timestamp()*1000)
     stamp=start
