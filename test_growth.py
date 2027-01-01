@@ -160,3 +160,12 @@ class Growth(unittest.TestCase):
         with db() as q:
             self.assertFalse(q("SELECT 1 FROM memory WHERE resident=? AND topic=?",
                                self.f,"自述·阅读"))
+
+    def test_dream_between_real_statements(self):
+        self.say(0)
+        response=self.c.post(self.path+"/memory",json=dict(topic="自述·守信",kind="dream",
+            speaker="assistant",source="case0",excerpt="守信",fact="我梦到守信。"))
+        self.assertEqual(response.status_code,200)
+        self.say(3)
+        self.say(8)
+        self.assertEqual(len(self.views()),1)

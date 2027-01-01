@@ -97,3 +97,11 @@ class Speech(unittest.TestCase):
             q("UPDATE turn SET answer=? WHERE resident=?","https://example.invalid",self.f)
         self.assertEqual(self.c.post(self.url_tts+"/reply?auto=true").status_code,204)
         self.assertFalse(self.sent)
+
+    def test_private_auto(self):
+        self.cap(1000)
+        for text in ("HTTPS://example.invalid/p","甲\r乙","甲\u2028乙"):
+            with store.db() as q:
+                q("UPDATE turn SET answer=? WHERE resident=?",text,self.f)
+            self.assertEqual(self.c.post(self.url_tts+"/reply?auto=true").status_code,204)
+        self.assertFalse(self.sent)

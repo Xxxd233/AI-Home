@@ -62,3 +62,16 @@ class Archive(unittest.TestCase):
             with self.assertRaises(ValueError):
                 archive.restore(bad,target)
             self.assertFalse(target.exists())
+
+    def test_tied_ledger_pages(self):
+        expected=[(str(i),i) for i in range(1,1001)]
+        with store.db() as q:
+            q("""INSERT INTO attempt(resident,request_id,status,created,charge_microusd)
+              VALUES """+','.join(["(?,?,'ok',123,?)"]*1000),
+              *(value for key,n in expected for value in (self.f,key,n)))
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder)/"restored.sqlite"
+            archive.restore(io.BytesIO(archive.export(self.f)),target)
+            with store.db(sqlite_path=target) as q:
+                rows=q("SELECT request_id,charge_microusd FROM attempt")
+                self.assertCountEqual(expected,[(a["request_id"],a["charge_microusd"]) for a in rows])

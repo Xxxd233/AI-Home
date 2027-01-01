@@ -126,3 +126,12 @@ class Automatic(unittest.TestCase):
         self.post.side_effect=revoke
         self.assertEqual(self.tick()["status"],"skipped")
         self.assertEqual(self.post.call_count,1)
+
+    def test_missing_answer_rate_never_pays_reviewer(self):
+        self.cap(100000)
+        route=dict(self.routes[0])
+        route.pop("usd_out")
+        route.pop("usd_in")
+        with patch.dict(os.environ,PROVIDERS=json.dumps([route])):
+            self.assertEqual(self.tick()["status"],"pending")
+        self.post.assert_not_called()

@@ -177,7 +177,7 @@ class Spending(unittest.TestCase):
 
     def test_uncertain_commit_leaves_durable_pending(self):
         self.cap(6144)
-        with patch("gateway.db",side_effect=[gateway.db(),OSError("fixture")]):
+        with patch("gateway.db",side_effect=[gateway.db(),gateway.db(),OSError("fixture")]):
             with self.assertLogs(level="ERROR"):
                 self.assertEqual(self.chat("a").status_code,409)
         store.init()
@@ -493,3 +493,35 @@ class Spending(unittest.TestCase):
         view=self.view()
         self.assertEqual((view["daily_microusd"],view["held_microusd"],view["calls"]),(0,0,1))
         self.assertEqual(self.post.call_count,1)
+
+    def test_chat_zero_after_admission(self):
+        self.cap(100000)
+        def revoke():
+            self.cap(0)
+            return self.stamp
+        real=gateway.spending.permits_dispatch
+        def check(q,stamp,**kw):
+            revoke()
+            return real(q,stamp,**kw)
+        with patch("spending.permits_dispatch",side_effect=check):
+            self.assertEqual(self.chat("late").status_code,409)
+        self.post.assert_not_called()
+        self.assertEqual(self.view()["held_microusd"],0)
+
+    def test_paid_length_not_replayed(self):
+        response=test_core.ok("未完").json()
+        response["choices"][0]["finish_reason"]="length"
+        self.post.return_value=gateway.httpx.Response(200,json=response)
+        self.assertEqual(self.chat("cut").status_code,503)
+        self.post.reset_mock()
+        self.assertEqual(self.chat("cut").status_code,409)
+        self.post.assert_not_called()
+
+    def test_placeholder_output(self):
+        response=test_core.ok("非空").json()
+        response["usage"]["completion_tokens"]=0
+        self.post.return_value=gateway.httpx.Response(200,json=response)
+        self.cap(100000)
+        self.assertEqual(self.chat("zero").status_code,200)
+        self.assertEqual(self.view()["unpriced"],1)
+        self.assertGreater(self.view()["held_microusd"],0)

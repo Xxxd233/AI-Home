@@ -133,3 +133,16 @@ class Rooms(unittest.TestCase):
         self.post("say",409,**dict(data,text="变化"))
         self.assertEqual(self.http.call_count,1)
         self.assertEqual(len(self.scenes(self.f)),2)
+
+    def test_stop_after_admission(self):
+        self.hall("@owner",self.f,self.d)
+        original=rooms.gateway.generate
+        def delayed(*args,**kwargs):
+            check=kwargs["before_send"]
+            def stop():
+                rooms.stop()
+                return check()
+            return original(*args,**dict(kwargs,before_send=stop))
+        with patch("gateway.generate",side_effect=delayed):
+            self.assertEqual(self.post("say",text="暂停",replies=1)["status"],"interrupted")
+        self.http.assert_not_called()

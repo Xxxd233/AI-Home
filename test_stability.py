@@ -47,7 +47,7 @@ class Stability(unittest.TestCase):
 
     def test_accounting_interrupted(self):
         with patch("gateway.httpx.post",return_value=test_core.ok("收到")) as http:
-            with patch("gateway.db",side_effect=[gateway.db(),OSError("模拟记账失败")]):
+            with patch("gateway.db",side_effect=[gateway.db(),gateway.db(),OSError("模拟记账失败")]):
                 with self.assertLogs(level="ERROR"):
                     self.assertEqual(self.chat("a").status_code,409)
             self.assertEqual(self.chat("a").status_code,409)

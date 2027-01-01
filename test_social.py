@@ -574,3 +574,16 @@ class Social(unittest.TestCase):
         self.change_admitted_limit(2304)
         self.assertEqual(self.post.call_count, 1)
         self.assertEqual(self.view()["spent_microusd"], 120)
+
+    def test_regrant_cannot_resume_video_invite(self):
+        self.cap(1000000)
+        self.enable(paid=True)
+        state=self.configure(self.f,auto_video=True,video_discuss=True)
+        item=social.schedule([(self.f,[self.d],self.stamp,"观影")],app.lock,app.now,
+                             video_version=state["video_version"])
+        self.assertIsNotNone(item)
+        self.configure(self.f,video_discuss=False)
+        self.configure(self.f,video_discuss=True)
+        self.run_visit(item)
+        self.assertIsNone(rooms.outing)
+        self.post.assert_not_called()

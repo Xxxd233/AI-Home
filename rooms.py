@@ -10,6 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+import spending
 import gateway
 import peer_memory
 import store
@@ -44,6 +45,7 @@ class Outing:
     expires: float
     state: str = "waiting"
     published: int = 0
+    video_version: int | None = None
 
     @property
     def people(self):
@@ -335,6 +337,11 @@ def exchange(x,initiator):
         transcript=[publish(room,ids,OWNER,x.text)] if initiator==OWNER else []
         floor[room]=token
         deadline=monotonic()+60
+    def allowed():
+        with guard,store.db() as q:
+            return (floor.get(room)==token and monotonic()<deadline
+                    and spending.permits_dispatch(q,store.now(),require_limit=False)
+                    and monotonic()<deadline)
     try:
         status="done"
         for person in people[:x.replies]:
@@ -349,7 +356,10 @@ def exchange(x,initiator):
                       conversation=transcript),ensure_ascii=False))]
             try:
                 result,_,_=gateway.generate(person["id"],"room:"+token,messages,
-                                            only=routes[0],phase="room")
+                                            only=routes[0],phase="room",before_send=allowed)
+            except gateway.Cancelled:
+                status="interrupted"
+                break
             except gateway.Unconfirmed:
                 status="unconfirmed"
                 break

@@ -108,7 +108,7 @@ class Watching(unittest.TestCase):
         self.post.assert_called_once()
         self.assertEqual(self.c.get(self.path+"/inbox").json()[0]["activity"],"观影")
         with store.db() as q:
-            self.assertTrue(q("SELECT source FROM reflection WHERE resident=?",self.f))
+            self.assertFalse(q("SELECT source FROM reflection WHERE resident=?",self.f))  # No authorized answer route
             self.assertFalse(q("SELECT source FROM reflection WHERE resident=?",self.d))
 
     def test_shelf_limit(self):
@@ -163,3 +163,11 @@ class Watching(unittest.TestCase):
         self.assertEqual(self.c.get(self.path+"/inbox").json(),[])
         with store.db() as q:
             self.assertFalse(q("SELECT 1 FROM turn WHERE resident=?",self.f))
+
+    def test_old_choice_after_regrant(self):
+        self.shelf()
+        self.assertTrue(self.choose())
+        for value in (False,True):
+            self.assertEqual(self.c.patch(self.path+"/life",json=dict(auto_video=value)).status_code,200)
+        self.assertEqual(self.play().status_code,409)
+        self.post.assert_not_called()

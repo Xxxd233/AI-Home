@@ -113,7 +113,8 @@ def observe(q,r,turn):
     topic="自述·"+name
     previous=q("""SELECT m.fact,m.created,e.kind FROM memory m LEFT JOIN memory_evidence e
        ON e.resident=m.resident AND e.topic=m.topic AND e.revision=m.revision
-       WHERE m.resident=? AND m.topic=? ORDER BY m.revision DESC LIMIT 1""",r,topic)
+       WHERE m.resident=? AND m.topic=? AND COALESCE(e.kind,'legacy')<>'dream'
+       ORDER BY m.revision DESC LIMIT 1""",r,topic)
     if previous:
         row=previous[0]
         if not row["fact"] or row["kind"]!="spoken" or life.local(row["created"]).date()>=life.local(turn["created"]).date():

@@ -35,7 +35,7 @@ from fastapi import FastAPI, Depends, HTTPException, Header
 from pydantic import BaseModel, Field
 from store import db,init,now
 from home_memory import Revision, history as memory_history, revise, Note, save_note, provenance, recall
-from gateway import generate,Unconfirmed,Unavailable,BudgetBlocked,providers,circuit
+from gateway import Cancelled,generate,Unconfirmed,Unavailable,BudgetBlocked,providers,circuit
 
 def tick():
     with db() as q:
@@ -87,7 +87,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.9.0",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.9.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
@@ -228,8 +228,7 @@ def chat(r:str,x:Chat):
                 return with_reminder(q,r,old[0])
             # A paid first response can outlive a failed continuation or turn commit.
             if q("""SELECT 1 FROM attempt WHERE resident=? AND request_id=? AND
-                    (status IN ('pending','interrupted') OR
-                     (status='ok' AND stage IN ('chat','after_tool'))) LIMIT 1""",r,x.request_id):
+                    status NOT IN (?,?,?,?) LIMIT 1""",r,x.request_id,*spending.SKIPPED):
                 raise HTTPException(409,"已有成功或待核对的调用，可能已计费。请查看调用记录，已阻止重复请求")
             event=x.relationship_event
             state=rel.latest(q,r)
@@ -322,6 +321,8 @@ def chat(r:str,x:Chat):
                 messages.extend([dict(role="assistant",content=msg.get("content"),tool_calls=calls),
                     dict(role="tool",tool_call_id=call["id"],content=json.dumps(results,ensure_ascii=False))])
                 msg,model,_=generate(r,x.request_id,messages,run_id=run_id,preferred=preferred)
+        except Cancelled:
+            raise HTTPException(409,"发送前预算已变更，请核对调用记录") from None
         except Unconfirmed:
             logging.exception("模型调用记账待核对")
             raise HTTPException(409,"调用结果待核对，请先检查调用记录，避免重复计费") from None
@@ -819,6 +820,10 @@ def life_config(r:str,changes:life.Settings):
                 q("""UPDATE reflection SET status='interrupted' WHERE resident=? AND status='running'
                      AND run_id LIKE ?""",r,"auto-%")
             life.save(q,r,state)
+        with rooms.guard:
+            screening.choices.pop(r,None)
+            if rooms.outing and rooms.outing.guest==r and rooms.outing.topic=="观影":
+                rooms.end_visit("settings",who=r)
         if invalidate:
             rooms.end_visit("settings",who=r)
         return state
@@ -1050,6 +1055,9 @@ def run_review(r,source,action,stop=None):
             raise HTTPException(409,"现在不适合反思")
         try:
             reviewer,resident=reflection.routes(item["model"])
+            if automatic and not all(0<p.get(k,0)<=100000 for p in (reviewer,resident)
+                                     for k in ("usd_in","usd_out")):
+                return
         except (ValueError,RuntimeError):
             raise HTTPException(409,"请配置独立提问线路和原居民线路") from None
         item.update(run_id=("auto-" if automatic else "")+uuid.uuid4().hex,persona=person["persona"])

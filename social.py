@@ -110,7 +110,7 @@ def ready_pair(q, guest, host, stamp):
     return states
 
 
-def schedule(candidates, lock, clock):
+def schedule(candidates, lock, clock, *, video_version=None):
     """Choose a new pair once per tick. A failed opportunity doesn't accumulate."""
     stamp = clock()
     day = life.local(stamp).date().isoformat()
@@ -132,7 +132,7 @@ def schedule(candidates, lock, clock):
                 continue
             with store.db() as q:
                 states = ready_pair(q, guest, host, stamp)
-                if topic=="观影" and (not states or not states[guest]["video_discuss"] or not states[guest]["auto_video"]):
+                if topic=="观影" and (not states or states[guest].get("video_version",0)!=video_version or not states[guest]["video_discuss"] or not states[guest]["auto_video"]):
                     continue
                 if not states or not (eligible(states[guest], day, stamp, topic, host)
                                       and eligible(states[host], day, stamp, topic, guest)):
@@ -151,8 +151,10 @@ def schedule(candidates, lock, clock):
                         s["visit_topics"] = {k:v for k,v in s["visit_topics"].items() if stamp-v < 7*DAY}
                         s["visit_topics"][host+":"+topic] = stamp
                     life.save(q, who, s)
-            return rooms.invite(guest, host, topic, stamp, states[host]["visit_door"],
+            item=rooms.invite(guest, host, topic, stamp, states[host]["visit_door"],
                                 "model" if chosen else "local")
+            item.video_version=video_version
+            return item
 
 
 def active(q, item, stamp):
@@ -165,7 +167,7 @@ def active(q, item, stamp):
                                     or any(rooms.location(p) != item.host for p in item.people)):
         return None
     states = ready_pair(q, item.guest, item.host, stamp)
-    if states and item.topic=="观影" and not (states[item.guest]["video_discuss"] and states[item.guest]["auto_video"]):
+    if states and item.topic=="观影" and not (states[item.guest].get("video_version",0)==item.video_version and states[item.guest]["video_discuss"] and states[item.guest]["auto_video"]):
         return None
     rooms.expire_visit()
     return states if rooms.outing is item else None

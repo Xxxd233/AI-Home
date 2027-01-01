@@ -107,3 +107,19 @@ class Versions(unittest.TestCase):
             self.assertEqual(self.c.get(self.path+"/backup-status").json()["error"],"容量超限")
             snapshots.daily()
             self.assertIsNone(self.c.get(self.path+"/backup-status").json()["error"])
+
+    def test_rotation_and_corrupt_duplicate(self):
+        for n in range(1,31):
+            snapshots.capture(self.f,f"203001{n:02}",self.key)
+        old=snapshots.versions(self.f)[0]
+        bad=old.with_name("20300130-"+"f"*64+".aih")
+        bad.write_bytes(b"truncated")
+        for _ in range(3):
+            snapshots.capture(self.f,"20300130",self.key)
+        self.assertEqual(len(snapshots.versions(self.f)),30)
+        self.assertFalse(bad.exists())
+        for _ in range(2):
+            snapshots.capture(self.f,"20300130","41"*32)
+        self.assertEqual(len(snapshots.versions(self.f)),31)
+        self.assertTrue(old.exists())
+        self.assertEqual(len({p.name[:8] for p in snapshots.versions(self.f)}),30)

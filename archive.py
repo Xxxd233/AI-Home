@@ -70,6 +70,12 @@ def export(r):
         return _pack(r,data,txt)
 
 
+def ledger_signature(rows):
+    # Independent of row order, retaining multiplicity even for identical retries.
+    hashes=sorted(hashlib.sha256(encode(row)).digest() for row in rows)
+    return hashlib.sha256(b"".join(hashes)).hexdigest()
+
+
 def _pack(r,data,txt):
     counts={}
     with store.db() as q:
@@ -78,21 +84,17 @@ def _pack(r,data,txt):
         for table,order in TABLES.items():
             field="id" if table=="resident" else "resident"
             counts[table]=0
-            while True:
-                rows=q(f"SELECT * FROM {table} WHERE {field}=? ORDER BY {order} LIMIT 128 OFFSET ?",
-                       r,counts[table])
-                for row in rows:
-                    data.write(encode([table,row])+b"\n")
-                    line=readable(table,row)
-                    if line:
-                        txt.write(("\r\n".join(line.splitlines())+"\r\n").encode())
-                    if data.tell()+txt.tell()>LIMIT:
-                        raise OverflowError("Archive too large")
-                counts[table]+=len(rows)
-                if len(rows)<128:
-                    break
+            for row in q.stream(f"SELECT * FROM {table} WHERE {field}=? ORDER BY {order}",r):
+                data.write(encode([table,row])+b"\n")
+                line=readable(table,row)
+                if line:
+                    txt.write(("\r\n".join(line.splitlines())+"\r\n").encode())
+                if data.tell()+txt.tell()>LIMIT:
+                    raise OverflowError("Archive too large")
+                counts[table]+=1
             if not counts["resident"]:
                 raise KeyError(r)
+        ledger=ledger_signature(q.stream("SELECT * FROM attempt WHERE resident=?",r))
     hashes={}
     buf=io.BytesIO()
     with ZipFile(buf,"w",ZIP_DEFLATED) as z:
@@ -104,7 +106,7 @@ def _pack(r,data,txt):
                     checksum.update(block)
                     dest.write(block)
             hashes[name]=checksum.hexdigest()
-        meta=dict(version=9,resident=r,counts=counts,created=store.now(),sha256=hashes)
+        meta=dict(version=9,resident=r,counts=counts,created=store.now(),sha256=hashes,ledger=ledger)
         z.writestr("manifest.json",encode(meta))
     return buf.getvalue()
 
@@ -168,6 +170,8 @@ def _restore(rows,target,r,meta):
                 counts[table]+=1
             if counts!=meta["counts"] or counts["resident"]!=1 or q("PRAGMA foreign_key_check"):
                 raise ValueError("数据校验失败")
+            if "ledger" in meta and ledger_signature(q.stream("SELECT * FROM attempt"))!=meta["ledger"]:
+                raise ValueError("恢复账目与原库不一致")
             if q("PRAGMA integrity_check")!=[{"integrity_check":"ok"}]:
                 raise ValueError("数据库校验失败")
         return counts

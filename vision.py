@@ -58,9 +58,10 @@ def record_reply(r, key, content, model, context_id, remember):
         result = json.loads(content)
         if not isinstance(result, dict) or set(result) != {"visible", "impression"}:
             raise ValueError
-        for value in result.values():
+        for field,value in result.items():
             if not isinstance(value, str) or not 1 <= len(value.strip()) <= 120:
                 raise ValueError
+            result[field]=value.strip()
             value.encode("utf-8")
             if any(ord(c)<32 for c in value):
                 raise ValueError
@@ -106,6 +107,7 @@ def describe(r, key, data, route, lock, get, chat=False, context_id=None, rememb
         return dict(description=msg["content"], model=model, request_id=request_id)
 
 
+@gateway.bounded_upload
 async def receive(request: Request, r, key, lock, get, *, chat=False, context_id=None, remember=False):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
         raise HTTPException(422, "图片请求编号无效")

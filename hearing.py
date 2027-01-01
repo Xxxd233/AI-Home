@@ -158,6 +158,7 @@ def listen(r, key, data, route, lock, get, tone, chat=None):
                     request_id=request_id, model=model)
 
 
+@gateway.bounded_upload
 async def receive(request, r, key, lock, get, tone, chat=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
         raise HTTPException(422, "录音编号无效")

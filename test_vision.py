@@ -117,3 +117,23 @@ class Vision(unittest.TestCase):
         with store.db() as q:
             self.assertEqual(len(q("SELECT * FROM turn WHERE resident=?",self.f)),1)
             self.assertFalse(q("SELECT 1 FROM memory WHERE resident=?",self.f))
+
+    def test_trim_and_limit_before_reading(self):
+        import gateway,test_core
+        self.cap(1000000)
+        with gateway.uploads,gateway.uploads:
+            self.assertEqual(self.send().status_code,429)
+        self.post.assert_not_called()
+        self.post.return_value=test_core.ok(json.dumps(dict(visible=" "*900+"树",impression="春天")))
+        result=self.send(url=self.url_image+"/chat?remember=true")
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(result.json()["visible"],"树")
+
+    def test_isolated_circuit(self):
+        import gateway
+        self.cap(1000000)
+        with patch.dict(os.environ,VISION_PROVIDERS=json.dumps([self.routes[0]])):
+            for _ in range(2):
+                gateway.circuit.record(self.routes[0]["id"],True)
+            self.assertEqual(self.send().status_code,200)
+            self.assertTrue(gateway.circuit.remaining(self.routes[0]["id"]))

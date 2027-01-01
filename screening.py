@@ -84,7 +84,7 @@ def choose(r,shelf,lock,get):
             return None
         selected=max(pool,key=lambda c: (int(c.topic in s["interests"])*16+
                      s["strength"].get(c.topic,0),c.digest))
-        choices[r]=(selected.digest,selected.topic,t)
+        choices[r]=(selected.digest,selected.topic,t,s.get("video_version",0))
         return selected
 
 
@@ -111,7 +111,7 @@ def process(r,digest,data,lock,get):
         choice=choices.get(r)
         t=now()
         s=life.load(q,r,t)
-        if (not choice or choice[0]!=digest or not 0<=t-choice[2]<120000
+        if (not choice or choice[3]!=s.get("video_version",0) or choice[0]!=digest or not 0<=t-choice[2]<120000
                 or not free(q,r,s,t) or not within(q,r,s,t)):
             raise HTTPException(409,"当前不适合观影，请重新选片")
         choices.pop(r)
@@ -142,6 +142,7 @@ def process(r,digest,data,lock,get):
         day=life.local(t).date().isoformat()
         if (s["share_daily"] and topic in s["interests"]
                 and (not last or (last["read"] and last["day"]<day and t-last["queued"]>=DAY))
+                and t-s.get("share_times",{}).get("观影",t-7*DAY)>=7*DAY
                 and initiative.motivation(q,r,s,"观影",t)[0]):
             initiative.put(s,dict(at=t,activity="观影"),t,
                            "我刚看了一个短片的抽样画面。我的想法是："+impression,"screening")
@@ -154,14 +155,20 @@ def process(r,digest,data,lock,get):
             q("INSERT INTO turn VALUES(?,?,?,?,?,?,?,?)",r,source,n,"【自主观影日记】",fact,model,"[]",t)
             q("INSERT INTO chat_options VALUES(?,?,?)",r,source,json.dumps(dict(screening=digest)))
             if s["reflect"] and topic in s["interests"]:
-                reflection.offer(q,r,dict(created=t,request_id=source),None,digest)
+                try:
+                    reflection.routes(model)
+                except (ValueError,RuntimeError):
+                    initiative.note(s,t,"观影反思","缺少原回答线路，未入队")
+                else:
+                    reflection.offer(q,r,dict(created=t,request_id=source),None,digest)
         initiative.note(s,t,"自主观影","已观看"+topic+"类短片抽帧")
         life.save(q,r,s)
     if peers:
-        social.schedule([(r,peers,t,"观影")],lock,now)
+        social.schedule([(r,peers,t,"观影")],lock,now,video_version=version)
     return dict(status="watched",impression=impression)
 
 
+@gateway.bounded_upload
 async def receive(request,r,digest,lock,get):
     if request.headers.get("content-type")!="video/mp4":
         raise HTTPException(415)

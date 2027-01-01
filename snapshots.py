@@ -9,6 +9,7 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.exceptions import InvalidTag
 import archive
 import store
 
@@ -57,12 +58,25 @@ def atomic_write(path,data):
             tmp.unlink(missing_ok=True)
 
 
+def readable(path,key):
+    data=path.read_bytes()
+    if archive.digest(data)!=path.stem[9:]:
+        path.rename(path.with_suffix(".damaged"))
+        return False
+    try:
+        unlock(data,key)
+    except (InvalidTag,ValueError):
+        return False  # Preserve versions from other keys.
+    return True
+
+
 def capture(r,day,key):
-    existing=versions(r)
-    if existing and existing[0].name.startswith(day+"-"):
-        current=existing[0]
-        if archive.digest(current.read_bytes())==current.stem[9:]:
-            return
+    current=False
+    for path in versions(r):
+        if path.name.startswith(day+"-") and readable(path,key):
+            current=True
+    if current:
+        return
     nonce=os.urandom(12)
     raw=archive.export(r)
     data=MAGIC+nonce+cipher(key).encrypt(nonce,raw,MAGIC)
@@ -70,9 +84,14 @@ def capture(r,day,key):
         raise ValueError("加密自检失败")
     path=directory(r)/f"{day}-{archive.digest(data)}.aih"
     atomic_write(path,data)
-    for old in versions(r)[30:]:
-        if old!=path:
-            old.unlink()
+    if unlock(path.read_bytes(),key)!=raw:
+        raise ValueError("备份落盘验证失败")
+    dates=set()
+    for old in versions(r):
+        if readable(old,key):
+            dates.add(old.name[:8])
+            if len(dates)>30 and old!=path:
+                old.unlink()
 
 
 failures={}

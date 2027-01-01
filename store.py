@@ -55,10 +55,10 @@ def db(*, sqlite_path=None):
             def query(sql,*args):
                 cur = conn.execute(sql.replace("?", "%s") if url else sql, args)
                 return [dict(row) for row in cur.fetchall()] if cur.description else []
-            def stream(sql):
+            def stream(sql,*args):
                 # PostgreSQL needs a named cursor to avoid buffering the full result.
                 with contextlib.closing(conn.cursor(name="home_export") if url else conn.cursor()) as cur:
-                    cur.execute(sql)
+                    cur.execute(sql.replace("?", "%s") if url else sql,args)
                     while rows:=cur.fetchmany(128):
                         for row in rows:
                             yield dict(row)

@@ -144,6 +144,7 @@ def watch(r,key,data,route,lock,get,sound,remember,link):
         return dict(**result,model=model,request_id=request_id,source=source)
 
 
+@gateway.bounded_upload
 async def receive(request,r,key,lock,get,sound,remember):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",key):
         raise HTTPException(422,"视频编号无效")

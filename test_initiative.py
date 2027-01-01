@@ -15,10 +15,14 @@ import test_core
 from test_life import instant
 
 
+async def idle_scheduler(stop):
+    await stop.wait()
+
 class Initiative(unittest.TestCase):
     chat=test_core.TestCore.chat
 
     def setUp(self):
+        self.enterContext(patch("app.scheduler",new=idle_scheduler))
         test_core.TestCore.setUp(self)
         self.enterContext(patch.dict(os.environ,HOME_TIMEZONE="Asia/Shanghai"))
         self.clock=self.enterContext(patch("app.now",return_value=instant("10:00")))
@@ -223,3 +227,13 @@ class Initiative(unittest.TestCase):
         self.advance(2)
         app.tick()
         self.assertEqual([row["id"] for row in self.inbox()],["makeup_old"])
+
+    def test_delivery_first_on_due_minute(self):
+        self.settings(plan_ahead=True)
+        self.timer("strict",10)
+        self.advance(9)
+        self.clock.return_value+=life.MINUTE
+        app.tick()
+        app.life_tick(resident=self.f)
+        self.advance(1)
+        self.assertEqual(self.c.get(self.path+"/schedule").json()["planning"]["remaining"],22)

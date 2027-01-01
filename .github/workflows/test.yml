@@ -23,6 +23,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
       - run: pip install playwright
+      - run: node --test test_speech_player.mjs
       - run: python browser_smoke.py
   windows:
     runs-on: windows-latest

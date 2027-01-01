@@ -91,7 +91,7 @@ def render(r,source,auto,lock,get,cancel):
         if not rows:
             raise HTTPException(404)
         text=rows[0]["answer"].strip()
-        if auto and (not text or len(text)>100 or any(k in text for k in ("http","\n","\x60"))
+        if auto and (not text or len(text)>100 or "http" in text.casefold() or len(text.splitlines())>1 or "\x60" in text
                      or not 7<=life.local(gateway.now()).hour<23):
             return Response(status_code=204)
         if not 1<=len(text)<=300:

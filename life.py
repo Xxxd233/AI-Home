@@ -96,7 +96,7 @@ def adjust(s,key,delta):
 def upcoming(q,r,s,stamp):
     if not (q and s.get("plan_ahead") and s["enabled"]):
         return None
-    rows=q("""SELECT planned FROM promise WHERE resident=? AND state='pending'
+    rows=q("""SELECT planned FROM promise WHERE resident=? AND (state='pending' OR queued IS NOT NULL)
               AND created<=? AND planned BETWEEN ? AND ? ORDER BY planned LIMIT 1""",
            r,stamp,stamp,stamp+5*MINUTE)
     return rows[0]["planned"] if rows else None
@@ -276,7 +276,7 @@ def interrupt(db,r,clock,outcome=None):
         if s["enabled"]:
             s["cues"]=interests.evidence(q,r)
             advance(s,stamp,q=q)
-            s.update(chatting=True,share_candidate=None,share_draft=None)
+            s.update(video_version=s.get("video_version",0)+1,chatting=True,share_candidate=None,share_draft=None)
             log(s,stamp,"对话打断")
             save(q,r,s)
     if not s["enabled"]:

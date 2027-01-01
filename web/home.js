@@ -2,7 +2,7 @@
 const $ = selector => document.querySelector(selector)
 const picker = $('#resident'), panel = $('#panel'), tabs = [...document.querySelectorAll('nav button')]
 let token = '', generation = 0, timer
-const sending = new Set()
+const sending = new Set(), drafts = new Map(), changing = new Set()
 function showError(error) {
   const alert = $('aside')
   alert.textContent = error.message
@@ -99,6 +99,18 @@ async function view(i) {
       if (!rows.length) history.append(node('p','和 '+id+' 打个招呼吧。发送消息可能产生模型费用。'))
       history.scrollTop = history.scrollHeight
       const button = $('section form button')
+      const notice = node('small','网页不会登记提醒。需要提醒时请另设闹钟。')
+      panel.insertBefore(notice, $('.row'))
+      const pending = drafts.get(id)
+      if (pending && rows.some(row => row.request_id===pending.request_id)) drafts.delete(id)
+      else if (pending) input.value = pending.text
+      function retryLabel() {
+        const retry = drafts.get(id)?.text === input.value.trim()
+        button.textContent = retry ? '原编号重试' : '发送'
+        notice.textContent = retry ? '结果待确认。重试沿用原编号，修改内容将作为新消息发送。' : '网页不会登记提醒。需要提醒时请另设闹钟。'
+      }
+      input.oninput = retryLabel
+      retryLabel()
       if (sending.has(id)) {
         button.disabled = true
         button.textContent = '等待中'
@@ -107,12 +119,15 @@ async function view(i) {
       bind($('section form'),async () => {
         const text = input.value.trim()
         if (!text || sending.has(id)) return
-        const request_id = [...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,'0')).join('')
+        const previous = drafts.get(id)
+        const request_id = previous?.text===text ? previous.request_id : [...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,'0')).join('')
+        drafts.set(id,{text,request_id})
         sending.add(id)
         input.disabled = true
         button.textContent = '等待中'
         try {
           const reply = await api(base+'/chat',{text,request_id})
+          drafts.delete(id)
           if (!active()) return
           history.querySelector('p')?.remove()
           history.append(node('article',text,'mine'),node('article',reply.answer))
@@ -120,7 +135,8 @@ async function view(i) {
           input.value = ''
         } finally {
           sending.delete(id)
-          button.textContent = '发送'
+          retryLabel()
+          if (tabs[3].classList.contains('active')) view(3)
           input.disabled = false
           if (!active() && picker.value===id && tabs[0].classList.contains('active')) view(0)
         }
@@ -135,10 +151,11 @@ async function view(i) {
         if (!rows.length) results.textContent = '没有找到相关记忆。'
       })
     } else if (i===2) {
+      if (changing.has(id)) { panel.textContent='正在保存…'; return }
       const state = await api(base+'/life')
       if (!active()) return
-      panel.replaceChildren(node('h2','生活设置'))
-      for (const [key,title] of Object.entries({autonomy:'自主活动',enabled:'生活模拟',dreams:'梦境',natural_recall:'自然回忆'})) {
+      panel.replaceChildren(node('h2','生活设置'),node('p','关闭自主互动仍会推进作息。生活模拟关闭时，梦境和自主互动偏好保留。'))
+      for (const [key,title] of Object.entries({autonomy:'自主互动',enabled:'生活模拟',dreams:'梦境',natural_recall:'自然回忆'})) {
         const row = node('div','','item'), button = node('button',state[key]?'已开启':'已关闭',state[key]?'active':'')
         button.setAttribute('aria-label',title)
         button.setAttribute('aria-pressed',String(!!state[key]))
@@ -146,10 +163,19 @@ async function view(i) {
         panel.append(row)
         button.onclick = async () => {
           if (!confirm('确认给 '+id+(state[key]?' 关闭':' 开启')+title+'？已授权的后台任务可能产生费用。')) return
-          button.disabled = true
+          if (changing.has(id)) return
+          changing.add(id)
+          panel.querySelectorAll('button').forEach(b => b.disabled=true)
+          let failed = false
           try { await api(base+'/life',{[key]:!state[key]},'PATCH') }
-          catch(error) { if (active()) { button.disabled=false; showError(error) } return }
-          if (active()) view(2)
+          catch { failed = true }
+          finally {
+            changing.delete(id)
+            if (picker.value===id && tabs[2].classList.contains('active')) {
+              await view(2)
+              if (failed) showError(Error('保存结果待核实，请核对重新读取的设置。'))
+            }
+          }
         }
       }
       panel.append(node('p',state.activity+' · 精力 '+Math.round(state.energy)+' · 困意 '+Math.round(state.sleepiness)))
@@ -159,7 +185,11 @@ async function view(i) {
       const usd = n => n==null?'未设置':'$'+(n/1e6).toFixed(6)
       panel.replaceChildren(node('h2','全屋开销 · '+bill.day),
         node('article','已估算 '+usd(bill.spent_microusd)+'　预留 '+usd(bill.held_microusd)+'\n每日上限 '+usd(bill.daily_microusd)+'　调用 '+bill.calls+' 次'),
-        node('p','待核价 '+bill.unpriced+' 次，实际费用以供应商账单为准。'),node('h2','模型线路'))
+        node('p','已结束待核价 '+Math.max(0,bill.unpriced-bill.pending)+' 次，实际费用以供应商账单为准。'),node('h2','模型线路'))
+      const refresh=node('button','刷新开销')
+      refresh.onclick=()=>view(3)
+      const labels={clock:'系统时钟回退',unknown:'存在未定价费用',exhausted:'额度用尽',overrun:'超出预留'}
+      panel.prepend(refresh,node('p',new Date().toLocaleTimeString()+' · 处理中 '+bill.pending+' 次 · '+(labels[bill.level] || '按当前预算统计')))
       if (!routes.length) panel.append(node('p','请在服务器配置模型线路。'))
       for (const route of routes) panel.append(node('article',route.provider+' / '+route.model+'　'+(!route.configured?'缺少密钥':route.cooldown_s?'冷却中':'已配置')))
     }

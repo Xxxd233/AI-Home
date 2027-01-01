@@ -3,6 +3,8 @@ import json
 import math
 import os
 import threading
+from functools import wraps
+from fastapi import HTTPException
 import time
 import uuid
 from urllib.parse import urlsplit
@@ -112,7 +114,9 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             key = os.getenv(p["key_env"])
             if not key:
                 continue
-            if circuit.remaining(p["id"]):
+            group={"screening":"video","question":"reviewer"}.get(phase,phase)
+            circuit_key=(group,p["id"]) if group in ("video","vision","audio","reviewer","initiative") else p["id"]
+            if circuit.remaining(circuit_key):
                 status = "cooldown"
                 continue
             body = dict(model=p["model"], messages=messages,stream=False)
@@ -135,7 +139,15 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             pending=True
             # Budget admission may block. Check the live job after commit, with
             # no policy lock held. Dispatch starts at the last successful check.
-            if before_send is not None:
+            if before_send is None:
+                status="cancelled"
+                with db() as q:
+                    check=now()
+                    if (spending.day_bounds(check)[0]!=spending.day_bounds(stamp)[0]
+                            or not spending.permits_dispatch(q,check,require_limit=needs_limit)):
+                        raise Cancelled
+                status="dispatch_error"
+            else:
                 status="cancelled"
                 try:
                     allowed=before_send()
@@ -157,7 +169,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             pin,pout=u.get("prompt_tokens"),u.get("completion_tokens")
             if type(pin)!=int or type(pout)!=int or not (0<=pin<2**31 and 0<=pout<2**31):
                 pin=pout=None
-            elif not pin:
+            elif not pin or not pout:
                 # Some gateways send zero-filled placeholder usage on success.
                 pin=pout=None
             elif "usd_in" in p and "usd_out" in p:
@@ -182,7 +194,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             status="invalid_response"
         finally:
             if status not in spending.SKIPPED:
-                circuit.record(p["id"],transient)
+                circuit.record(circuit_key,transient)
             if pending:
                 try:
                     with db() as q:
@@ -238,3 +250,19 @@ def media_call(r, request_id, messages, route, phase, *, authorize=None):
         raise HTTPException(409, "调用被取消或待核对，请查看账本") from None
     except Unavailable:
         raise HTTPException(503, "指定媒体线路暂不可用") from None
+
+
+# Acquire before consuming request.stream(), across all media routes.
+uploads = threading.BoundedSemaphore(2)
+
+
+def bounded_upload(receive):
+    @wraps(receive)
+    async def guarded(*args, **kwargs):
+        if not uploads.acquire(blocking=False):
+            raise HTTPException(429, "已有两个媒体任务，请稍后再试")
+        try:
+            return await receive(*args, **kwargs)
+        finally:
+            uploads.release()
+    return guarded
