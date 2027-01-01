@@ -1,5 +1,6 @@
 import initiative
 """Low-frequency private reflection. Deliberately no chat-history or tool access."""
+import hashlib
 import json
 import os
 
@@ -44,6 +45,35 @@ def offer(q,r,turn,event,video):
     q("""INSERT INTO reflection(resident,source,event_key,kind,created,status,questions)
         VALUES(?,?,?,?,?,'pending','[]') ON CONFLICT DO NOTHING""",
       r,turn["request_id"],key,kind,stamp)
+
+
+def screening_routes(model):
+    """Only an explicit owner selection may receive a private screening diary."""
+    video=gateway.providers("VIDEO_PROVIDERS")
+    target=os.getenv("SCREENING_REFLECTION_PROVIDER")
+    normal=gateway.providers()
+    answer=next((p for p in normal if p["id"]==target),None)
+    if (len(video)!=1 or not answer or video[0]["id"]+"/"+video[0]["model"]!=model
+            or any(p["id"]==video[0]["id"] for p in normal)):
+        raise ValueError
+    reviewer,selected=routes(answer["id"]+"/"+answer["model"])
+    if selected!=answer or reviewer["id"]==video[0]["id"]:
+        raise ValueError
+    identities=[[p[k] for k in ("id","model","base","key_env")] for p in (video[0],reviewer,answer)]
+    return reviewer,answer,hashlib.sha256(json.dumps(identities).encode()).hexdigest()
+
+
+def authorized(q,r,item):
+    rows=q("SELECT options FROM chat_options WHERE resident=? AND request_id=?",r,item["source"])
+    options=json.loads(rows[0]["options"]) if rows else {}
+    if "screening" not in options:
+        if item["source"].startswith("screen_") and "text" not in options and "auto_memory" not in options:
+            raise ValueError
+        return routes(item["model"])
+    reviewer,answer,identity=screening_routes(item["model"])
+    if options.get("review_identity")!=identity:
+        raise ValueError
+    return reviewer,answer
 
 
 def routes(model):

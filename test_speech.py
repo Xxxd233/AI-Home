@@ -105,3 +105,16 @@ class Speech(unittest.TestCase):
                 q("UPDATE turn SET answer=? WHERE resident=?",text,self.f)
             self.assertEqual(self.c.post(self.url_tts+"/reply?auto=true").status_code,204)
         self.assertFalse(self.sent)
+
+    def test_auto_sensitive_links_not_billed(self):
+        self.cap(1000)
+        for text in ("www.example.invalid/x","mailto:name@example.invalid","FTP://x/y","看一下example.com"):
+            with store.db() as q:
+                q("UPDATE turn SET answer=? WHERE resident=?",text,self.f)
+            self.assertEqual(self.c.post(self.url_tts+"/reply?auto=true").status_code,204)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.view()["calls"],0)
+        self.assertEqual(self.view()["held_microusd"],0)
+        with store.db() as q:
+            q("UPDATE turn SET answer=? WHERE resident=?","晚安。",self.f)
+        self.assertEqual(self.c.post(self.url_tts+"/reply?auto=true").status_code,200)

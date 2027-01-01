@@ -156,10 +156,12 @@ def process(r,digest,data,lock,get):
             q("INSERT INTO chat_options VALUES(?,?,?)",r,source,json.dumps(dict(screening=digest)))
             if s["reflect"] and topic in s["interests"]:
                 try:
-                    reflection.routes(model)
+                    _,_,identity=reflection.screening_routes(model)
                 except (ValueError,RuntimeError):
-                    initiative.note(s,t,"观影反思","缺少原回答线路，未入队")
+                    initiative.note(s,t,"观影反思","缺少明确授权或线路冲突，未入队")
                 else:
+                    q("UPDATE chat_options SET options=? WHERE resident=? AND request_id=?",
+                      json.dumps(dict(screening=digest,review_identity=identity)),r,source)
                     reflection.offer(q,r,dict(created=t,request_id=source),None,digest)
         initiative.note(s,t,"自主观影","已观看"+topic+"类短片抽帧")
         life.save(q,r,s)
@@ -173,7 +175,7 @@ async def receive(request,r,digest,lock,get):
     if request.headers.get("content-type")!="video/mp4":
         raise HTTPException(415)
     data=bytearray()
-    async for chunk in request.stream():
+    async for chunk in gateway.upload_chunks(request):
         if len(data)+len(chunk)>16*1024*1024:
             raise HTTPException(413)
         data.extend(chunk)

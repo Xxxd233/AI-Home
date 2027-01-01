@@ -171,3 +171,62 @@ class Watching(unittest.TestCase):
             self.assertEqual(self.c.patch(self.path+"/life",json=dict(auto_video=value)).status_code,200)
         self.assertEqual(self.play().status_code,409)
         self.post.assert_not_called()
+
+    def review_setup(self):
+        self.shelf(reflect=True,auto_reflect=True)
+        self.enterContext(patch.dict(os.environ,SCREENING_REFLECTION_PROVIDER="main",
+            REFLECTION_PROVIDERS=json.dumps([dict(self.routes[0],id="neutral",model="review",
+                key_env="REVIEW_KEY",base="https://neutral.invalid")]),REVIEW_KEY="fixture"))
+        self.assertTrue(self.choose())
+        for data in ({},{"natural_recall":False},{"natural_recall":True},{"auto_video":True}):
+            self.assertEqual(self.c.patch(self.path+"/life",json=data).status_code,200)
+        self.assertEqual(self.play().status_code,200)
+        self.stamp+=31*60000
+        return self.c.get(self.path+"/reflections").json()
+
+    def test_authorized_review(self):
+        item,=self.review_setup()
+        self.post.side_effect=[test_core.ok("[0]"),test_core.ok("我喜欢这个结尾。")]
+        result=self.c.post(self.path+"/reflections/"+item["source"]+"/run")
+        self.assertEqual(result.json()["status"],"answered",result.text)
+        _,question,answer=self.post.call_args_list
+        self.assertNotIn("我喜欢蓝色",str(question))
+        self.assertIn("我喜欢蓝色",str(answer))
+        self.assertEqual(answer.args[0],self.routes[0]["base"]+"/chat/completions")
+
+    def test_duplicate_video_id(self):
+        with patch.dict(os.environ,PROVIDERS=json.dumps(self.routes+[
+            dict(self.routes[0],id="screen",model="watch",base="https://other.invalid")])):
+            self.assertEqual(self.review_setup(),[])
+        self.post.assert_called_once()
+
+    def test_replaced_endpoint_skips_review(self):
+        item,=self.review_setup()
+        with patch.dict(os.environ,PROVIDERS=json.dumps([dict(self.routes[0],base="https://other.invalid")])):
+            result=self.c.post(self.path+"/reflections/"+item["source"]+"/run")
+        self.assertEqual(result.json()["status"],"skipped")
+        self.post.assert_called_once()
+
+    def test_automatic_diary_explicit_route(self):
+        import app,life,threading
+        item,=self.review_setup()
+        with store.db() as q:
+            s=life.load(q,self.f,self.stamp)
+            s.update(last=self.stamp,activity="空闲",energy=90,load=0,sleepiness=0)
+            life.save(q,self.f,s)
+        self.post.side_effect=[test_core.ok("[0]"),test_core.ok("我喜欢这个结尾。")]
+        with patch.dict(os.environ,AUTO_REFLECTION="1"):
+            result=app.run_review(self.f,item["source"],"run",threading.Event())
+        self.assertEqual(result["status"],"answered")
+        self.assertEqual(self.post.call_count,3)
+        self.assertNotIn("我喜欢蓝色",str(self.post.call_args_list[1]))
+        self.assertEqual(self.post.call_args.args[0],self.routes[0]["base"]+"/chat/completions")
+
+    def test_legacy_diary_unbound(self):
+        item,=self.review_setup()
+        with store.db() as q:
+            q("UPDATE chat_options SET options=? WHERE resident=? AND request_id=?",
+              json.dumps(dict(screening="legacy")),self.f,item["source"])
+        result=self.c.post(self.path+"/reflections/"+item["source"]+"/run")
+        self.assertEqual(result.json()["status"],"skipped")
+        self.post.assert_called_once()

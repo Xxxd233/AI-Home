@@ -440,3 +440,17 @@ class Autonomous(unittest.TestCase):
                     self.assertNotIn("amount_microusd",run)
                     self.assertEqual(len(q("SELECT 1 FROM budget_notice WHERE target=? AND kind='unknown'",r)),1)
         self.post.assert_not_called()
+
+    def test_note_cooldown_scope(self):
+        import gateway
+        self.opt_in()
+        view=self.view()["initiative"]
+        with patch("gateway.time.monotonic",return_value=100) as clock:
+            for _ in range(2):
+                gateway.circuit.record(ROUTE["id"],True)
+            self.assertIsNotNone(budget.check(view)[0])
+            for _ in range(2):
+                gateway.circuit.record(gateway.circuit_id("initiative",ROUTE["id"]),True)
+            self.assertIsNone(budget.check(view)[0])
+            clock.return_value=161
+            self.assertIsNotNone(budget.check(view)[0])

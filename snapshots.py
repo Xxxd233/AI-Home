@@ -1,5 +1,6 @@
 """Encrypted daily versions, kept outside the application database."""
 import asyncio
+import uuid
 from datetime import datetime
 import logging
 import os
@@ -61,7 +62,7 @@ def atomic_write(path,data):
 def readable(path,key):
     data=path.read_bytes()
     if archive.digest(data)!=path.stem[9:]:
-        path.rename(path.with_suffix(".damaged"))
+        path.rename(path.with_suffix("."+uuid.uuid4().hex+".damaged"))
         return False
     try:
         unlock(data,key)

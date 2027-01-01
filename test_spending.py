@@ -525,3 +525,22 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.chat("zero").status_code,200)
         self.assertEqual(self.view()["unpriced"],1)
         self.assertGreater(self.view()["held_microusd"],0)
+
+    def test_authorization_db_failure(self):
+        self.cap(100000)
+        with self.assertLogs(level="ERROR"),patch("gateway.db",side_effect=[
+                gateway.db(),OSError("check"),gateway.db()]):
+            self.assertEqual(self.chat("verify").status_code,409)
+        self.post.assert_not_called()
+        self.assertEqual(self.view()["held_microusd"],0)
+        self.assertEqual(self.chat("verify").status_code,200)
+        self.post.assert_called_once()
+
+    def test_authorization_and_cleanup_failure(self):
+        self.cap(100000)
+        with self.assertLogs(level="ERROR"),patch("gateway.db",side_effect=[
+                gateway.db(),OSError("check"),OSError("cleanup")]):
+            self.assertEqual(self.chat("verify").status_code,409)
+        self.assertEqual(self.chat("verify").status_code,409)
+        self.post.assert_not_called()
+        self.assertGreater(self.view()["held_microusd"],0)

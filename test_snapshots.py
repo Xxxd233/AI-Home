@@ -123,3 +123,15 @@ class Versions(unittest.TestCase):
         self.assertEqual(len(snapshots.versions(self.f)),31)
         self.assertTrue(old.exists())
         self.assertEqual(len({p.name[:8] for p in snapshots.versions(self.f)}),30)
+
+    def test_repeated_quarantine_retains_both(self):
+        snapshots.capture(self.f,"20300101",self.key)
+        old=snapshots.versions(self.f)[0]
+        existing=old.with_suffix(".damaged")
+        existing.write_bytes(b"first")
+        for body in (b"second",b"third"):
+            old.write_bytes(body)
+            snapshots.capture(self.f,"20300101",self.key)
+        self.assertCountEqual([p.read_bytes() for p in old.parent.glob("*.damaged")],
+                              [b"first",b"second",b"third"])
+        self.assertEqual(len(snapshots.versions(self.f)),1)

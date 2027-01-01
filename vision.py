@@ -120,7 +120,7 @@ async def receive(request: Request, r, key, lock, get, *, chat=False, context_id
     if request.headers.get("content-type") not in ("image/png", "image/jpeg"):
         raise HTTPException(415, "请直接上传 PNG 或 JPEG 文件")
     data = bytearray()
-    async for chunk in request.stream():
+    async for chunk in gateway.upload_chunks(request):
         if len(data) + len(chunk) > LIMIT:
             raise HTTPException(413, "图片超过 4 MiB")
         data.extend(chunk)

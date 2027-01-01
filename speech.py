@@ -1,5 +1,15 @@
 """Owner-requested speech for one existing reply. Never synthesize arbitrary client text."""
 import io
+import re
+import unicodedata
+
+
+def private_text(text):
+    normalized=unicodedata.normalize("NFKC",text).casefold()
+    compact="".join(c for c in normalized if unicodedata.category(c)!="Cf")
+    return (len(compact.splitlines())>1 or "http" in compact or
+            bool(re.search(r"[@/\\\x60]|[a-z][a-z0-9+.\-]*:|[\w-]+[.。][a-z0-9-]+",compact)))
+
 import life
 import os
 import struct
@@ -91,7 +101,7 @@ def render(r,source,auto,lock,get,cancel):
         if not rows:
             raise HTTPException(404)
         text=rows[0]["answer"].strip()
-        if auto and (not text or len(text)>100 or "http" in text.casefold() or len(text.splitlines())>1 or "\x60" in text
+        if auto and (not text or len(text)>100 or private_text(text)
                      or not 7<=life.local(gateway.now()).hour<23):
             return Response(status_code=204)
         if not 1<=len(text)<=300:

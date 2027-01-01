@@ -87,7 +87,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.9.1",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.9.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
@@ -322,7 +322,7 @@ def chat(r:str,x:Chat):
                     dict(role="tool",tool_call_id=call["id"],content=json.dumps(results,ensure_ascii=False))])
                 msg,model,_=generate(r,x.request_id,messages,run_id=run_id,preferred=preferred)
         except Cancelled:
-            raise HTTPException(409,"发送前预算已变更，请核对调用记录") from None
+            raise HTTPException(409,"发送前复核未通过，本次尝试未发送。请核对先前记录后使用原编号重试") from None
         except Unconfirmed:
             logging.exception("模型调用记账待核对")
             raise HTTPException(409,"调用结果待核对，请先检查调用记录，避免重复计费") from None
@@ -810,6 +810,7 @@ def life_config(r:str,changes:life.Settings):
             state=life.load(q,r,stamp)
             invalidate=any(state.get(k)!=v for k,v in changes.model_dump(exclude_none=True).items()
                            if k in ("enabled","autonomy","visit_peers","visit_door","visit_provider"))
+            old_video=state.get("video_version",0)
             life.configure(state,changes,stamp,q=q,paused=rel.latest(q,r)["paused"])
             budget.warn_resident(q,r,state,stamp)
             if not state["enabled"] or not state.get("autonomy",True):
@@ -820,10 +821,11 @@ def life_config(r:str,changes:life.Settings):
                 q("""UPDATE reflection SET status='interrupted' WHERE resident=? AND status='running'
                      AND run_id LIKE ?""",r,"auto-%")
             life.save(q,r,state)
-        with rooms.guard:
-            screening.choices.pop(r,None)
-            if rooms.outing and rooms.outing.guest==r and rooms.outing.topic=="观影":
-                rooms.end_visit("settings",who=r)
+        if state.get("video_version",0)!=old_video:
+            with rooms.guard:
+                screening.choices.pop(r,None)
+                if rooms.outing and rooms.outing.guest==r and rooms.outing.topic=="观影":
+                    rooms.end_visit("settings",who=r)
         if invalidate:
             rooms.end_visit("settings",who=r)
         return state
@@ -1054,11 +1056,14 @@ def run_review(r,source,action,stop=None):
                 return
             raise HTTPException(409,"现在不适合反思")
         try:
-            reviewer,resident=reflection.routes(item["model"])
+            reviewer,resident=reflection.authorized(q,r,item)
             if automatic and not all(0<p.get(k,0)<=100000 for p in (reviewer,resident)
                                      for k in ("usd_in","usd_out")):
                 return
         except (ValueError,RuntimeError):
+            if source.startswith("screen_"):
+                q("UPDATE reflection SET status='skipped' WHERE resident=? AND source=?",r,source)
+                return reflection_view(q(lookup,r,source)[0])
             raise HTTPException(409,"请配置独立提问线路和原居民线路") from None
         item.update(run_id=("auto-" if automatic else "")+uuid.uuid4().hex,persona=person["persona"])
         q("UPDATE reflection SET status='running',run_id=? WHERE resident=? AND source=?",
@@ -1069,6 +1074,8 @@ def run_review(r,source,action,stop=None):
         with lock(r),room_guard(),db() as q:
             stamp=now()
             current=q(lookup,r,source)[0]
+            if reflection.authorized(q,r,current)!=(reviewer,resident):
+                return False
             return (current["status"]=="running" and current["run_id"]==item["run_id"]
                     and stamp-item["created"]<reflection.DAY
                     and eligible(q,stamp)

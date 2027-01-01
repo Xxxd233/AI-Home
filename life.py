@@ -212,7 +212,10 @@ def configure(s,changes,stamp,*,paused=False,q=None):
     advance(s,stamp,q=q)
     # Never send an old draft under a new permission, price limit or activity policy.
     updated=changes.model_dump(exclude_none=True)
-    if updated:
+    video_fields={"auto_video","video_discuss","video_slots","video_microusd","enabled",
+                  "autonomy","interests","explore","visit_peers","visit_provider","visit_door",
+                  "share_daily","auto_diary","reflect","auto_reflect"}
+    if any(updated[k]!=s.get(k) for k in video_fields & updated.keys()):
         s["video_version"]=s.get("video_version",0)+1
     if any(s.get(key)!=value for key,value in updated.items()
            if key not in ("auto_mood","mood_enabled","viewed_minutes","peer_memory","homecoming","away_minutes","visit_peers","visit_door","visit_provider")):

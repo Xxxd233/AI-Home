@@ -90,6 +90,11 @@ async function view(i) {
         if (active()) enter(rows,code)
       })
     } else if (i===0) {
+      if (!crypto.subtle) throw Error('请用 HTTPS 或本机 localhost 打开，才能保护重试编号。')
+      const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(id))
+      const slot = 'home.pending.' + [...new Uint8Array(digest)].join('-')
+      const saved = sessionStorage.getItem(slot)
+      const trace = saved ? await api(base+'/trace/'+encodeURIComponent(saved)) : null
       const rows = await api(base+'/timeline')
       if (!active()) return
       panel.className = 'chat'
@@ -102,12 +107,21 @@ async function view(i) {
       const notice = node('small','网页不会登记提醒。需要提醒时请另设闹钟。')
       panel.insertBefore(notice, $('.row'))
       const pending = drafts.get(id)
-      if (pending && rows.some(row => row.request_id===pending.request_id)) drafts.delete(id)
-      else if (pending) input.value = pending.text
+      if (pending && saved===pending.request_id) input.value = pending.text
+      const fresh = node('button','另发新消息')
+      panel.insertBefore(fresh, $('.row'))
+      fresh.onclick = () => {
+        if (sending.has(id) || !confirm('上次消息可能已计费。确定放弃原编号，下一次作为新消息发送？')) return
+        sessionStorage.removeItem(slot)
+        drafts.delete(id)
+        retryLabel()
+      }
       function retryLabel() {
-        const retry = drafts.get(id)?.text === input.value.trim()
+        const retry = sessionStorage.getItem(slot)
+        fresh.hidden = !retry || sending.has(id)
         button.textContent = retry ? '原编号重试' : '发送'
-        notice.textContent = retry ? '结果待确认。重试沿用原编号，修改内容将作为新消息发送。' : '网页不会登记提醒。需要提醒时请另设闹钟。'
+        const status = trace?.final_model ? '已查到上次回复。' : trace?.attempts.length ? '上次已有调用记录，请先核对。' : '上次发送结果待确认。'
+        notice.textContent = retry ? status+' 重试请填写原文。如需再次发送同一句，先选另发新消息。' : '网页不会登记提醒。需要提醒时请另设闹钟。'
       }
       input.oninput = retryLabel
       retryLabel()
@@ -119,16 +133,22 @@ async function view(i) {
       bind($('section form'),async () => {
         const text = input.value.trim()
         if (!text || sending.has(id)) return
-        const previous = drafts.get(id)
-        const request_id = previous?.text===text ? previous.request_id : [...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,'0')).join('')
+        const request_id = sessionStorage.getItem(slot) || [...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,'0')).join('')
+        sessionStorage.setItem(slot,request_id)
+        fresh.hidden = true
         drafts.set(id,{text,request_id})
         sending.add(id)
         input.disabled = true
         button.textContent = '等待中'
         try {
           const reply = await api(base+'/chat',{text,request_id})
+          if (sessionStorage.getItem(slot)===request_id) sessionStorage.removeItem(slot)
           drafts.delete(id)
           if (!active()) return
+          if (rows.some(row=>row.request_id===request_id)) {
+            input.value = ''
+            return
+          }
           history.querySelector('p')?.remove()
           history.append(node('article',text,'mine'),node('article',reply.answer))
           history.scrollTop = history.scrollHeight
@@ -184,7 +204,7 @@ async function view(i) {
       if (!active()) return
       const usd = n => n==null?'未设置':'$'+(n/1e6).toFixed(6)
       panel.replaceChildren(node('h2','全屋开销 · '+bill.day),
-        node('article','已估算 '+usd(bill.spent_microusd)+'　预留 '+usd(bill.held_microusd)+'\n每日上限 '+usd(bill.daily_microusd)+'　调用 '+bill.calls+' 次'),
+        node('article','已估算 '+usd(bill.spent_microusd)+'　预留 '+usd(bill.held_microusd)+'\n每日上限 '+usd(bill.daily_microusd)+'　剩余 '+usd(bill.remaining_microusd)+'　调用 '+bill.calls+' 次'),
         node('p','已结束待核价 '+Math.max(0,bill.unpriced-bill.pending)+' 次，实际费用以供应商账单为准。'),node('h2','模型线路'))
       const refresh=node('button','刷新开销')
       refresh.onclick=()=>view(3)

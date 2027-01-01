@@ -169,7 +169,7 @@ async def receive(request,r,key,lock,get,sound,remember):
     if request.headers.get("content-type")!="video/mp4":
         raise HTTPException(415,"请上传 MP4")
     data=bytearray()
-    async for chunk in request.stream():
+    async for chunk in gateway.upload_chunks(request):
         if len(data)+len(chunk)>16*1024*1024:
             raise HTTPException(413,"视频超过16 MiB")
         data.extend(chunk)

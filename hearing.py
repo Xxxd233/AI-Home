@@ -171,7 +171,7 @@ async def receive(request, r, key, lock, get, tone, chat=None):
     if request.headers.get("content-type") not in ("audio/wav","audio/x-wav"):
         raise HTTPException(415, "请直接上传 WAV")
     data = bytearray()
-    async for chunk in request.stream():
+    async for chunk in gateway.upload_chunks(request):
         if len(data)+len(chunk)>MAX_BYTES:
             raise HTTPException(413, "录音过大")
         data.extend(chunk)

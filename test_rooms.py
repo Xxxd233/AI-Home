@@ -146,3 +146,13 @@ class Rooms(unittest.TestCase):
         with patch("gateway.generate",side_effect=delayed):
             self.assertEqual(self.post("say",text="暂停",replies=1)["status"],"interrupted")
         self.http.assert_not_called()
+
+    def test_midnight_before_dispatch(self):
+        self.hall("@owner",self.f,self.d)
+        stamp=store.now()
+        with patch("gateway.now",side_effect=[stamp,stamp+86400000]):
+            self.assertEqual(self.post("say",text="午夜",replies=1)["status"],"interrupted")
+        self.http.assert_not_called()
+        with store.db() as q:
+            self.assertEqual(q("SELECT status FROM attempt WHERE resident IN (?,?)",self.f,self.d),
+                             [{"status":"cancelled"}])

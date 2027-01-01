@@ -82,7 +82,7 @@ def check(view):
     if not route:
         return None, None, "缺少独立且已定价的分享线路"
     cost = price(route, INPUT_ALLOWANCE, gateway.SHARE_OUTPUT_TOKENS)
-    if gateway.circuit.remaining(route["id"]):
+    if gateway.circuit.remaining(gateway.circuit_id("initiative",route["id"])):
         return None, cost, "分享线路冷却中"
     if cost > view["remaining_microusd"]:
         return None, cost, "剩余额度不足以预留本次费用"

@@ -1,4 +1,6 @@
 """Ordered OpenAI-compatible routes, shared by chat and tool continuation."""
+import asyncio
+import logging
 import json
 import math
 import os
@@ -97,6 +99,11 @@ def valid_call(calls):
             and len(topic)<=80)
 
 
+def circuit_id(phase, name):
+    group={"screening":"video","question":"reviewer"}.get(phase,phase)
+    return (group,name) if group in ("video","vision","audio","reviewer","initiative") else name
+
+
 def generate(resident, request_id, messages, tools=None, *, run_id=None, preferred=None, only=None, phase=None,
              before_send=None):
     run_id = run_id or uuid.uuid4().hex
@@ -114,8 +121,7 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             key = os.getenv(p["key_env"])
             if not key:
                 continue
-            group={"screening":"video","question":"reviewer"}.get(phase,phase)
-            circuit_key=(group,p["id"]) if group in ("video","vision","audio","reviewer","initiative") else p["id"]
+            circuit_key=circuit_id(phase,p["id"])
             if circuit.remaining(circuit_key):
                 status = "cooldown"
                 continue
@@ -139,23 +145,21 @@ def generate(resident, request_id, messages, tools=None, *, run_id=None, preferr
             pending=True
             # Budget admission may block. Check the live job after commit, with
             # no policy lock held. Dispatch starts at the last successful check.
-            if before_send is None:
-                status="cancelled"
-                with db() as q:
-                    check=now()
-                    if (spending.day_bounds(check)[0]!=spending.day_bounds(stamp)[0]
-                            or not spending.permits_dispatch(q,check,require_limit=needs_limit)):
-                        raise Cancelled
-                status="dispatch_error"
-            else:
-                status="cancelled"
-                try:
+            status="cancelled"
+            try:
+                if before_send is None:
+                    with db() as q:
+                        allowed=spending.permits_dispatch(q,now(),require_limit=needs_limit)
+                else:
                     allowed=before_send()
-                except Exception as exc:
-                    raise Cancelled from exc
-                if not allowed:
+                if not allowed or spending.day_bounds(now())[0]!=spending.day_bounds(stamp)[0]:
                     raise Cancelled
-                status="dispatch_error"
+            except Cancelled:
+                raise
+            except Exception as exc:
+                logging.exception("发送前复核失败，本次尝试未发送")
+                raise Cancelled from exc
+            status="dispatch_error"
             response = httpx.post(p["base"].rstrip("/")+"/chat/completions",
                 headers={"Authorization":"Bearer "+key}, json=body,
                 timeout=httpx.Timeout(p["timeout_s"],connect=min(5,p["timeout_s"])))
@@ -254,6 +258,23 @@ def media_call(r, request_id, messages, route, phase, *, authorize=None):
 
 # Acquire before consuming request.stream(), across all media routes.
 uploads = threading.BoundedSemaphore(2)
+
+
+UPLOAD_SECONDS=60
+
+
+async def upload_chunks(request):
+    stream=request.stream().__aiter__()
+    deadline=asyncio.get_running_loop().time()+UPLOAD_SECONDS
+    while True:
+        try:
+            async with asyncio.timeout_at(deadline):
+                chunk=await anext(stream)
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            raise HTTPException(408,"读取上传超时") from None
+        yield chunk
 
 
 def bounded_upload(receive):

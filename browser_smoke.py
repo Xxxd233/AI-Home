@@ -3,8 +3,13 @@ from playwright.sync_api import sync_playwright
 from test_core import ok,app
 calls=[]
 errors=[]
+started=threading.Event()
+release=threading.Event()
+release.set()
 def reply(*a,**k):
  calls.append(1)
+ started.set()
+ assert release.wait(15)
  time.sleep(.45)
  return ok("新年快乐！")
 httpx.post=reply
@@ -25,7 +30,11 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
   if w>500:
    for id in ('fish','dragon'):
     t.click('#add');t.fill('[name=code]',id);t.fill('textarea','我爱吃鱼');t.click('section button');t.wait_for_selector('#history')
-  t.wait_for_selector('#history');t.select_option('select','fish');t.wait_for_selector('#history');t.fill('.row textarea','你好');t.click('.row button')
+  t.wait_for_selector('#history');t.select_option('select','fish');t.wait_for_selector('#history');first='你好'+str(w)
+  t.fill('.row textarea',first)
+  with t.expect_request('**/fish/chat') as sent:
+   t.click('.row button')
+  first_id=sent.value.post_data_json['request_id']
   if w>500:
    t.select_option('select','dragon');t.wait_for_selector("#history");t.wait_for_timeout(900);assert '新年快乐' not in t.inner_text('body')
    t.select_option('select','fish')
@@ -35,6 +44,8 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
   def timeline():
    return t.request.get(base+'/timeline',headers=auth).json()
   previous=timeline()
+  assert previous[0]['request_id']==first_id and previous[0]['question']==first
+  assert first in t.inner_text('#history')
   attempts=[]
   def drop(route):
    attempts.append(route.request.post_data_json['request_id'])
@@ -60,6 +71,39 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
   assert t.request.post(base+'/memory',headers=auth,data=note).ok
   t.click('text=记忆');t.fill('section input','饮料');t.click('text=查找')
   t.wait_for_selector('#results article:text("'+note['fact']+'")')
+  t.click('nav button:text("聊天")')
+  t.wait_for_selector('#history')
+  message="处理中刷新"+str(w)
+  n=len(calls)
+  started.clear()
+  release.clear()
+  t.fill('.row textarea',message)
+  with t.expect_request('**/fish/chat') as in_flight:
+   t.click('.row button')
+  rid=in_flight.value.post_data_json['request_id']
+  assert started.wait(3)
+  try:
+   t.reload()
+   saved=t.evaluate("JSON.stringify(sessionStorage)")
+   assert rid in saved and message not in saved and auth['Authorization'][7:] not in saved
+   t.fill('#token','a'*40);t.click('#login button')
+   t.wait_for_selector('#history');t.select_option('select','fish')
+   t.wait_for_selector('button:text("原编号重试")')
+   assert not t.input_value('.row textarea')
+   t.fill('.row textarea',message)
+   with t.expect_request('**/fish/chat') as retried:
+    t.click('.row button')
+   assert retried.value.post_data_json['request_id']==rid
+  finally:
+   release.set()
+  t.wait_for_selector('article:text("'+message+'")')
+  assert len(calls)==n+1 and timeline()[0]['request_id']==rid
+  assert len([r for r in timeline() if r['request_id']==rid])==1
+  t.fill('.row textarea',message)
+  with t.expect_response('**/fish/chat') as again:
+   t.click('.row button')
+  assert again.value.ok and timeline()[0]['request_id']!=rid and len(calls)==n+2
+  t.wait_for_selector('.row button:enabled')
   t.click('text=生活');t.on('dialog',lambda d:d.accept())
   def enabled():
    return t.request.get(base+'/life',headers=auth).json()['enabled']
@@ -72,7 +116,14 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
   t.wait_for_selector('[aria-label=生活模拟][aria-pressed='+str(not initial).lower()+']')
   assert enabled() is not initial
   t.click('text=全屋开销');t.wait_for_selector('article')
-  assert '调用 '+str(len(calls))+' 次' in t.inner_text('section')
+  bill=t.request.get('http://127.0.0.1:18909/household/budget',headers=auth).json()
+  screen=t.inner_text('section')
+  assert bill['calls']==len(calls) and '调用 '+str(len(calls))+' 次' in screen
+  for label,key in [('已估算','spent'),('预留','held'),('剩余','remaining'),('每日上限','daily')]:
+   amount=bill[key+'_microusd']
+   assert label+' '+('未设置' if amount is None else f'${amount/1e6:.6f}') in screen, screen
+  assert f"处理中 {bill['pending']} 次" in screen
+  assert f"已结束待核价 {bill['unpriced']-bill['pending']} 次" in screen
   assert not errors,errors
   assert t.evaluate('document.documentElement.scrollWidth<=innerWidth')
   t.click('#exit');t.wait_for_selector('#login');print(w,'PASS')

@@ -582,6 +582,10 @@ class Social(unittest.TestCase):
         item=social.schedule([(self.f,[self.d],self.stamp,"观影")],app.lock,app.now,
                              video_version=state["video_version"])
         self.assertIsNotNone(item)
+        self.configure(self.f)
+        self.configure(self.f,natural_recall=True)
+        self.configure(self.f,video_discuss=True)
+        self.assertIs(rooms.outing,item)
         self.configure(self.f,video_discuss=False)
         self.configure(self.f,video_discuss=True)
         self.run_visit(item)

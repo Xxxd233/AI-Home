@@ -137,3 +137,19 @@ class Vision(unittest.TestCase):
                 gateway.circuit.record(self.routes[0]["id"],True)
             self.assertEqual(self.send().status_code,200)
             self.assertTrue(gateway.circuit.remaining(self.routes[0]["id"]))
+
+    def test_stalled_upload_releases_slot(self):
+        import asyncio,gateway
+        class Slow:
+            async def stream(self):
+                yield b"abc"
+                await asyncio.sleep(10)
+        @gateway.bounded_upload
+        async def read():
+            return [chunk async for chunk in gateway.upload_chunks(Slow())]
+        with patch("gateway.UPLOAD_SECONDS",.01),self.assertRaises(gateway.HTTPException) as error:
+            asyncio.run(read())
+        self.assertEqual(error.exception.status_code,408)
+        with gateway.uploads:
+            self.assertTrue(gateway.uploads.acquire(blocking=False))
+            gateway.uploads.release()
