@@ -184,7 +184,7 @@ def configure(q, change, stamp):
     return view
 
 
-def admit(q, route, body, stamp, *, require_limit=False):
+def admit(q, route, body, stamp, *, require_limit=False, speech_cost=None):
     """Caller writes a pending attempt with this reservation in the SAME transaction."""
     policy = lock_policy(q)
     if policy["daily_microusd"] is None:
@@ -197,6 +197,13 @@ def admit(q, route, body, stamp, *, require_limit=False):
     if view["level"] in ("clock","exhausted","unknown","overrun"):
         reason = view["level"]
         if reason == "exhausted" and view["pending"] and view["daily_microusd"]:
+            reason = "insufficient"
+    elif speech_cost is not None:
+        if type(speech_cost) is not int or speech_cost <= 0:
+            reason = "unpriced"
+        elif speech_cost <= view["remaining_microusd"]:
+            return speech_cost, None
+        else:
             reason = "insufficient"
     elif not all(0 < route.get(k,0) <= 100000 for k in ("usd_in","usd_out")):
         reason = "unpriced"

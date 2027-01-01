@@ -1,3 +1,4 @@
+import speech
 import screening
 import watching
 import hearing
@@ -86,7 +87,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.8.5",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.8.6",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 # One worker per instance. Bound lock count even for untrusted paths.
 locks=[threading.Lock() for _ in range(64)]
@@ -203,6 +204,7 @@ TOOL={"type":"function","function":{"name":"recall","description":"查找自己�
 
 @app.post("/residents/{r}/chat")
 def chat(r:str,x:Chat):
+    speech.stop(r)
     options=json.dumps(x.model_dump(exclude={"text","request_id"}),sort_keys=True)
     started=now()
     request=promises.requested(x.text,started) if x.allow_reminder else None
@@ -1146,3 +1148,20 @@ def choose_clip(r:str,shelf:screening.Shelf):
 @app.post("/residents/{r}/screening/play/{digest}")
 async def play_clip(request:Request,r:str,digest:str):
     return await screening.receive(request,r,digest,lock,get)
+
+
+@app.post("/residents/{r}/speech/{source}")
+def speak_reply(r:str,source:str,auto:bool=False):
+    return speech.synthesize(r,source,auto,lock,get)
+
+
+@app.post("/residents/{r}/speech/{source}/stop")
+def stop_speech(r:str,source:str):
+    return dict(stopped=speech.stop(r,source))
+
+
+@app.get("/residents/{r}/speech")
+def speech_costs(r:str):
+    with db() as q:
+        get(q,r)
+        return speech.report(q,r)

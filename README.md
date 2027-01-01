@@ -4,7 +4,31 @@
 
 > 本人纯小白，主要负责提想法、测试和复制报错，代码是请 GPT-6.3 Astra 大人帮忙弄的。欢迎通过 Issue 和 PR 一起改进。
 
-## v0.8.5 开发版 · 自主观影
+## v0.8.6 开发版 · 居民语音输出
+
+默认关闭。全屋预算必须开启。TTS_PROVIDERS 为 JSON 数组，每位居民指定一条兼容
+POST /audio/speech 的线路。示例使用占位域名和示例价格，请按供应商实际配置替换。
+
+```json
+[{"id":"fish_voice","resident":"fish","base":"https://example.invalid/v1","model":"tts","key_env":"FISH_TTS_KEY","voice":"speaker1","usd_per_million_chars":15,"instructions":false}]
+```
+
+同一协议可以使用多个服务商，线路 id 唯一。只支持按字符收费、返回完整 16 位 PCM WAV 的服务。
+每次按回复 Unicode 码点数估算并向上取整到微美元，不代表供应商实际账单。失败或中断后的不确定费用保留预留。
+GET /residents/{r}/speech 查询当天合成次数、估算费用与待核对额度。
+
+POST /residents/{r}/speech/{source} 按本人已有对话编号朗读一次，最长 300 字。
+只提交回复，不提交提问或聊天历史，但回复本身可能含隐私。根据标点和关键词调速，支持风格指令的线路可开启 instructions。
+auto=true 时本地 23 点到次日 7 点、链接、多行、含反引号或超过 100 字的回复返回 204，保留文字。
+前端需主动调用接口，没有后台自动发声。每条已发送的回复不重复合成，不保存音频。
+若浏览器禁止播放或网络中断，已经产生的费用无法撤销。
+
+POST /residents/{r}/speech/{source}/stop 可叫停合成结果返回，文字聊天入口也会打断本居民的合成。
+供应商可能继续处理已经发出的请求。已返回的声音须由客户端停止。
+同源客户端可引入 speech_player.mjs，调用 speechPlayer(token) 创建播放器，
+使用 play(resident,source,auto)，发送下一条消息前调用 stop()。播放器尚未接入正式界面。
+
+## v0.8.5 · 自主观影
 
 默认关闭。先按下节配置 VIDEO_PROVIDERS 和全屋预算，再 PATCH /residents/{r}/life。
 示例 `{"enabled":true,"autonomy":true,"auto_video":true,"video_slots":2,"video_microusd":1000000}`。
