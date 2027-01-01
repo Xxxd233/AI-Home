@@ -61,8 +61,16 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
   t.click('text=记忆');t.fill('section input','饮料');t.click('text=查找')
   t.wait_for_selector('#results article:text("'+note['fact']+'")')
   t.click('text=生活');t.on('dialog',lambda d:d.accept())
-  t.click('[aria-label=生活模拟]');t.wait_for_selector('[aria-label=生活模拟][aria-pressed=true]')
-  assert t.request.get(base+'/life',headers=auth).json()['enabled']
+  def enabled():
+   return t.request.get(base+'/life',headers=auth).json()['enabled']
+  initial=enabled()
+  control=t.locator('[aria-label=生活模拟]')
+  assert control.get_attribute('aria-pressed')==str(initial).lower()
+  with t.expect_response(lambda r:r.url==base+'/life' and r.request.method=='PATCH') as change:
+   control.click()
+  assert change.value.ok
+  t.wait_for_selector('[aria-label=生活模拟][aria-pressed='+str(not initial).lower()+']')
+  assert enabled() is not initial
   t.click('text=全屋开销');t.wait_for_selector('article')
   assert '调用 '+str(len(calls))+' 次' in t.inner_text('section')
   assert not errors,errors
