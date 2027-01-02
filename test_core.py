@@ -105,19 +105,6 @@ class TestCore(unittest.TestCase):
             with patch.dict(os.environ,PROVIDERS=bad),self.assertRaises(RuntimeError):
                 providers()
 
-    def test_legacy_sqlite(self):
-        import sqlite3
-        from store import init
-        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,HOME_DB=folder+"/old",DATABASE_URL=""):
-            con=sqlite3.connect(os.environ["HOME_DB"])
-            con.execute("CREATE TABLE attempt(resident TEXT,request_id TEXT,created BIGINT)")
-            con.execute("INSERT INTO attempt VALUES('fish','old',1)")
-            con.commit()
-            init()
-            init()
-            self.assertEqual(con.execute("SELECT resident,stage FROM attempt").fetchone(),("fish",None))
-            con.close()
-
     def test_source_and_timeline(self):
         with patch("gateway.httpx.post",return_value=ok("听说了")):
             self.chat("one","今天山上下雪")
@@ -160,3 +147,19 @@ class TestCore(unittest.TestCase):
             self.chat("t","房间")
             self.assertNotIn("鲸鱼",str(post.call_args.kwargs))
             self.assertEqual(self.c.get(self.path+"/memory/source?topic=房间&revision=1").json()["kind"],"dream")
+
+
+class LegacyMigration(unittest.TestCase):
+    def test_legacy_sqlite(self):
+        import sqlite3
+        from store import init
+        with tempfile.TemporaryDirectory() as folder:
+            path=folder+"/old"
+            con=sqlite3.connect(path)
+            con.execute("CREATE TABLE attempt(resident TEXT,request_id TEXT,created BIGINT)")
+            con.execute("INSERT INTO attempt VALUES('fish','old',1)")
+            con.commit()
+            init(sqlite_path=path)
+            init(sqlite_path=path)
+            self.assertEqual(con.execute("SELECT resident,stage FROM attempt").fetchone(),("fish",None))
+            con.close()

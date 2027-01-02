@@ -11,7 +11,7 @@ def reply(*a,**k):
  started.set()
  assert release.wait(15)
  time.sleep(.45)
- return ok("新年快乐！")
+ return ok("新年快乐！"+str(len(calls)))
 httpx.post=reply
 os.environ.pop("DATABASE_URL",None)
 os.environ["HOME_ARCHIVE_KEY"]=""
@@ -46,6 +46,10 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
   previous=timeline()
   assert previous[0]['request_id']==first_id and previous[0]['question']==first
   assert first in t.inner_text('#history')
+  assert t.locator('#history article').last.inner_text()==previous[0]['answer']=='新年快乐！'+str(len(calls))
+  if w>500:
+   t.click('text=确认收到上次回复')
+   t.wait_for_selector('.row button:text("发送")')
   attempts=[]
   def drop(route):
    attempts.append(route.request.post_data_json['request_id'])
@@ -63,9 +67,11 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
   t.wait_for_selector('button:text("原编号重试")')
   t.click('.row button')
   t.wait_for_selector('article:text("'+message+'")')
+  t.wait_for_selector('.row button:enabled')
   t.unroute('**/fish/chat',drop)
   rows=timeline()
   assert len(rows)==len(previous)+1 and rows[0]['question']==message
+  assert t.locator('#history article').last.inner_text()==rows[0]['answer']=='新年快乐！'+str(len(calls))
   assert attempts==[rows[0]['request_id']]*2 and len(calls)==count+1
   note=dict(topic="饮料",fact="柠檬茶"+str(w),source=attempts[0])
   assert t.request.post(base+'/memory',headers=auth,data=note).ok
@@ -73,37 +79,46 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as p:
   t.wait_for_selector('#results article:text("'+note['fact']+'")')
   t.click('nav button:text("聊天")')
   t.wait_for_selector('#history')
-  message="处理中刷新"+str(w)
-  n=len(calls)
-  started.clear()
-  release.clear()
-  t.fill('.row textarea',message)
-  with t.expect_request('**/fish/chat') as in_flight:
-   t.click('.row button')
-  rid=in_flight.value.post_data_json['request_id']
-  assert started.wait(3)
-  try:
-   t.reload()
-   saved=t.evaluate("JSON.stringify(sessionStorage)")
-   assert rid in saved and message not in saved and auth['Authorization'][7:] not in saved
-   t.fill('#token','a'*40);t.click('#login button')
-   t.wait_for_selector('#history');t.select_option('select','fish')
-   t.wait_for_selector('button:text("原编号重试")')
-   assert not t.input_value('.row textarea')
+  for mode in ('处理中刷新','关闭换设备'):
+   message=mode+str(w)
+   n=len(calls)
+   started.clear()
+   release.clear()
    t.fill('.row textarea',message)
-   with t.expect_request('**/fish/chat') as retried:
+   with t.expect_request('**/fish/chat') as in_flight:
     t.click('.row button')
-   assert retried.value.post_data_json['request_id']==rid
-  finally:
-   release.set()
-  t.wait_for_selector('article:text("'+message+'")')
-  assert len(calls)==n+1 and timeline()[0]['request_id']==rid
-  assert len([r for r in timeline() if r['request_id']==rid])==1
-  t.fill('.row textarea',message)
-  with t.expect_response('**/fish/chat') as again:
-   t.click('.row button')
-  assert again.value.ok and timeline()[0]['request_id']!=rid and len(calls)==n+2
-  t.wait_for_selector('.row button:enabled')
+   rid=in_flight.value.post_data_json['request_id']
+   assert started.wait(3)
+   try:
+    t.reload()
+    saved=t.evaluate("JSON.stringify(sessionStorage)")
+    assert rid in saved and message not in saved and auth['Authorization'][7:] not in saved
+    if mode=='关闭换设备':
+     t.close()
+     t=b.new_page(viewport=dict(width=w,height=800))
+     t.set_default_timeout(5000)
+     t.on('pageerror',lambda e:errors.append(str(e)))
+     t.goto('http://127.0.0.1:18909/home/')
+     assert rid not in t.evaluate("JSON.stringify(sessionStorage)")
+    t.fill('#token','a'*40);t.click('#login button')
+    t.wait_for_selector('#history');t.select_option('select','fish')
+    t.wait_for_selector('button:text("原编号重试")')
+    assert not t.input_value('.row textarea')
+    t.fill('.row textarea',message)
+    with t.expect_request('**/fish/chat') as retried:
+     t.click('.row button')
+    assert retried.value.post_data_json['request_id']==rid
+   finally:
+    release.set()
+   t.wait_for_selector('article:text("'+message+'")')
+   t.wait_for_selector('.row button:enabled')
+   assert len(calls)==n+1 and timeline()[0]['request_id']==rid
+   assert len([r for r in timeline() if r['request_id']==rid])==1
+   t.fill('.row textarea',message)
+   with t.expect_response('**/fish/chat') as again:
+    t.click('.row button')
+   assert again.value.ok and timeline()[0]['request_id']!=rid and len(calls)==n+2
+   t.wait_for_selector('.row button:enabled')
   t.click('text=生活');t.on('dialog',lambda d:d.accept())
   def enabled():
    return t.request.get(base+'/life',headers=auth).json()['enabled']

@@ -179,3 +179,11 @@ class Reflection(unittest.TestCase):
         def interrupt():
             self.clock.return_value+=reflection.DAY
         self.interrupt_at_dispatch("reflection",interrupt)
+
+    def test_ordinary_prefix(self):
+        self.send("screen_case",video_event="clip")
+        url=self.url+"/screen_case/run"
+        with patch.dict(os.environ,REFLECTION_PROVIDERS="[]"):
+            self.assertEqual(self.c.post(url).status_code,409)
+        self.post.side_effect=[test_core.ok("[0]"),test_core.ok("我喜欢。")]
+        self.assertEqual(self.c.post(url).json()["status"],"answered")

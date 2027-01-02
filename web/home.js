@@ -26,6 +26,10 @@ async function api(path, body, method=body ? 'POST' : 'GET') {
   }
   if (!response.ok) {
     const errors = {401:'口令无效，请重新输入',409:'请求冲突或受到限制，请检查编号、聊天记录和预算',422:'请检查输入内容和长度'}
+    if (response.status===409 && path.endsWith('/chat')) {
+      const info = await response.json().catch(()=>({}))
+      if (typeof info.detail==='string') throw Error(info.detail)
+    }
     throw Error(errors[response.status] || '请求失败（'+response.status+'），请检查服务和线路。')
   }
   return response.json()
@@ -93,8 +97,18 @@ async function view(i) {
       if (!crypto.subtle) throw Error('请用 HTTPS 或本机 localhost 打开，才能保护重试编号。')
       const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(id))
       const slot = 'home.pending.' + [...new Uint8Array(digest)].join('-')
-      const saved = sessionStorage.getItem(slot)
-      const trace = saved ? await api(base+'/trace/'+encodeURIComponent(saved)) : null
+      const operation = await api(base+'/operation')
+      let revision = operation.revision
+      const saved = operation.request_id
+      if (!active()) return
+      if (saved) sessionStorage.setItem(slot,saved)
+      else sessionStorage.removeItem(slot)
+      async function confirmOperation(key, discard=false) {
+        const result = await api(base+'/operation/'+encodeURIComponent(key)+'/ack?revision='+revision+'&discard='+discard,{})
+        revision = result.revision
+        if (sessionStorage.getItem(slot)===key) sessionStorage.removeItem(slot)
+        drafts.delete(id)
+      }
       const rows = await api(base+'/timeline')
       if (!active()) return
       panel.className = 'chat'
@@ -110,18 +124,31 @@ async function view(i) {
       if (pending && saved===pending.request_id) input.value = pending.text
       const fresh = node('button','另发新消息')
       panel.insertBefore(fresh, $('.row'))
-      fresh.onclick = () => {
+      fresh.onclick = async () => {
         if (sending.has(id) || !confirm('上次消息可能已计费。确定放弃原编号，下一次作为新消息发送？')) return
-        sessionStorage.removeItem(slot)
-        drafts.delete(id)
-        retryLabel()
+        fresh.disabled = button.disabled = true
+        try {
+          await confirmOperation(sessionStorage.getItem(slot),true)
+          if (active()) view(0)
+        } catch (error) {
+          if (active()) { showError(error); fresh.disabled=button.disabled=false }
+        }
       }
       function retryLabel() {
         const retry = sessionStorage.getItem(slot)
         fresh.hidden = !retry || sending.has(id)
         button.textContent = retry ? '原编号重试' : '发送'
-        const status = trace?.final_model ? '已查到上次回复。' : trace?.attempts.length ? '上次已有调用记录，请先核对。' : '上次发送结果待确认。'
+        const status = operation.status==='completed' ? '已查到上次回复。' : operation.status==='running' ? '上一条正在处理，请等待或核对进度。' : operation.status==='unconfirmed' ? '先前请求可能已计费，请勿再次付费。' : '上次发送结果待确认。'
         notice.textContent = retry ? status+' 重试请填写原文。如需再次发送同一句，先选另发新消息。' : '网页不会登记提醒。需要提醒时请另设闹钟。'
+      }
+      if (operation.status==='completed' && rows.some(row=>row.request_id===saved)) {
+        const seen=node('button','确认收到上次回复')
+        panel.insertBefore(seen,fresh)
+        seen.onclick=async () => {
+          seen.disabled=true
+          try { await confirmOperation(saved); if (active()) view(0) }
+          catch(error) { if (active()) { showError(error); seen.disabled=false } }
+        }
       }
       input.oninput = retryLabel
       retryLabel()
@@ -141,18 +168,17 @@ async function view(i) {
         input.disabled = true
         button.textContent = '等待中'
         try {
-          const reply = await api(base+'/chat',{text,request_id})
-          if (sessionStorage.getItem(slot)===request_id) sessionStorage.removeItem(slot)
-          drafts.delete(id)
+          const reply = await api(base+'/chat',{text,request_id,web_revision:revision})
           if (!active()) return
-          if (rows.some(row=>row.request_id===request_id)) {
-            input.value = ''
-            return
+          if (reply.request_id!==request_id || reply.question!==text) throw Error('回复编号或问题不匹配，请核对记录。')
+          if (!rows.some(row=>row.request_id===request_id)) {
+            history.querySelector('p')?.remove()
+            history.append(node('article',text,'mine'),node('article',reply.answer))
+            history.scrollTop = history.scrollHeight
           }
-          history.querySelector('p')?.remove()
-          history.append(node('article',text,'mine'),node('article',reply.answer))
-          history.scrollTop = history.scrollHeight
           input.value = ''
+          await confirmOperation(request_id)
+          if (active() && operation.status==='completed') view(0)
         } finally {
           sending.delete(id)
           retryLabel()

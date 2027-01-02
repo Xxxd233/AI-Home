@@ -1,5 +1,7 @@
 import speech
 import screening
+import outbound
+import operations
 import watching
 import hearing
 import vision
@@ -87,7 +89,7 @@ def auth(authorization:str=Header(default="")):
     if not secrets.compare_digest(authorization.encode(),("Bearer "+os.environ["HOME_TOKEN"]).encode()):
         raise HTTPException(401)
 
-app=FastAPI(version="0.9.2",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(version="0.9.3",lifespan=lifespan,dependencies=[Depends(auth)],docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(rooms.router)
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
@@ -102,6 +104,7 @@ class Resident(BaseModel):
     persona:str=Field(min_length=1,max_length=6000)
 
 class Chat(BaseModel):
+    web_revision:int|None=Field(default=None,ge=0,strict=True)
     request_id:str=Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
     text:str=Field(min_length=1,max_length=4096)
     allow_memory_tool:bool=False
@@ -205,13 +208,31 @@ def search_memory(r:str,x:Lookup):
 TOOL={"type":"function","function":{"name":"recall","description":"查找自己的记忆，输入主题词",
       "parameters":{"type":"object","properties":{"topic":{"type":"string"}},"required":["topic"]}}}
 
+@app.get("/residents/{r}/operation")
+def current_operation(r:str):
+    with db() as q:
+        get(q,r)
+        return operations.read(q,r,now())
+
+
+@app.post("/residents/{r}/operation/{key}/ack")
+def confirm_operation(r:str,key:str,revision:int,discard:bool=False):
+    with lock(r),db() as q:
+        get(q,r)
+        return operations.finish(q,r,key,revision,discard,now())
+
+
 @app.post("/residents/{r}/chat")
 def chat(r:str,x:Chat):
     speech.stop(r)
-    options=json.dumps(x.model_dump(exclude={"text","request_id"}),sort_keys=True)
+    options=json.dumps(x.model_dump(exclude={"text","request_id","web_revision"}),sort_keys=True)
     started=now()
     request=promises.requested(x.text,started) if x.allow_reminder else None
     with lock(r),ExitStack() as stack:
+        if x.web_revision is not None:
+            with db() as q:
+                get(q,r)
+                operations.claim(q,r,x,options,started)
         with db() as q:
             persona=get(q,r)["persona"]
             old=q("SELECT * FROM turn WHERE resident=? AND request_id=?",r,x.request_id)
@@ -227,8 +248,7 @@ def chat(r:str,x:Chat):
                     raise HTTPException(409,"Event changed on retry")
                 return with_reminder(q,r,old[0])
             # A paid first response can outlive a failed continuation or turn commit.
-            if q("""SELECT 1 FROM attempt WHERE resident=? AND request_id=? AND
-                    status NOT IN (?,?,?,?) LIMIT 1""",r,x.request_id,*spending.SKIPPED):
+            if operations.attempted(q,r,x.request_id):
                 raise HTTPException(409,"已有成功或待核对的调用，可能已计费。请查看调用记录，已阻止重复请求")
             event=x.relationship_event
             state=rel.latest(q,r)
@@ -241,10 +261,13 @@ def chat(r:str,x:Chat):
                         event.kind!="repair" and event.resolves is not None):
                     raise HTTPException(422,"Invalid resolution")
             history=q("SELECT * FROM turn WHERE resident=? ORDER BY ordinal DESC LIMIT 8",r)
+            ordinal=history[0]["ordinal"]+1 if history else 1
+            history=outbound.public_rows(q,r,history,"request_id")
             scope=window(x.text)
             living=life.load(q,r,started)
             natural_at=started if living["natural_recall"] else None
             notes=recall(q,r,x.text,bounds=scope,natural_at=natural_at)
+            notes=outbound.public_rows(q,r,notes,"source")
             self_view=""
             if (living["enabled"] and living["growth"] and not x.urgent and
                     growth.SELF_QUERY.search(x.text)):
@@ -317,11 +340,15 @@ def chat(r:str,x:Chat):
                     raise HTTPException(502,"Invalid tool call")
                 with db() as q:
                     results=recall(q,r,topic,natural_at=natural_at,bounds=scope if scope[0] is not None or scope[2] else None,related=True)
+                    results=outbound.public_rows(q,r,results,"source")
                 refs.extend(results)
                 messages.extend([dict(role="assistant",content=msg.get("content"),tool_calls=calls),
                     dict(role="tool",tool_call_id=call["id"],content=json.dumps(results,ensure_ascii=False))])
                 msg,model,_=generate(r,x.request_id,messages,run_id=run_id,preferred=preferred)
         except Cancelled:
+            with db() as q:
+                if operations.attempted(q,r,x.request_id):
+                    raise HTTPException(409,"本次未发送，但之前已有调用待核账，请勿重新付费") from None
             raise HTTPException(409,"发送前复核未通过，本次尝试未发送。请核对先前记录后使用原编号重试") from None
         except Unconfirmed:
             logging.exception("模型调用记账待核对")
@@ -336,7 +363,7 @@ def chat(r:str,x:Chat):
         choice=contact.parse(msg["content"],allowed) if autonomous else ("reply",msg["content"],None,None)
         with db() as q:
             turn=q("INSERT INTO turn VALUES(?,?,?,?,?,?,?,?) RETURNING *",r,x.request_id,
-                history[0]["ordinal"]+1 if history else 1,x.text,choice[1],model,
+                ordinal,x.text,choice[1],model,
                 json.dumps([[m["topic"],m["revision"],m["source"]] for m in refs],ensure_ascii=False),now())[0]
 
             q("INSERT INTO chat_options VALUES(?,?,?)",r,x.request_id,options)
@@ -1061,7 +1088,7 @@ def run_review(r,source,action,stop=None):
                                      for k in ("usd_in","usd_out")):
                 return
         except (ValueError,RuntimeError):
-            if source.startswith("screen_"):
+            if outbound.screening(q,r,source):
                 q("UPDATE reflection SET status='skipped' WHERE resident=? AND source=?",r,source)
                 return reflection_view(q(lookup,r,source)[0])
             raise HTTPException(409,"请配置独立提问线路和原居民线路") from None

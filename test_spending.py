@@ -544,3 +544,13 @@ class Spending(unittest.TestCase):
         self.assertEqual(self.chat("verify").status_code,409)
         self.post.assert_not_called()
         self.assertGreater(self.view()["held_microusd"],0)
+
+    def test_backup_cancel_after_sent(self):
+        self.cap(100000)
+        self.post.return_value=gateway.httpx.Response(502)
+        with patch("spending.permits_dispatch",side_effect=[True,False]):
+            response=self.chat("prior")
+        self.assertEqual(response.status_code,409)
+        self.assertIn("待核账",response.text)
+        self.assertNotIn("使用原编号重试",response.text)
+        self.post.assert_called_once()

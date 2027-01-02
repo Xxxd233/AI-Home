@@ -118,3 +118,19 @@ class Speech(unittest.TestCase):
         with store.db() as q:
             q("UPDATE turn SET answer=? WHERE resident=?","晚安。",self.f)
         self.assertEqual(self.c.post(self.url_tts+"/reply?auto=true").status_code,200)
+
+    def test_idn_and_prose(self):
+        self.cap(50000)
+        for text in ("例子.中国","公司.网络","例子。中国","example.公司","工资单.中国?code=demo","私密．香港","例子.рф"):
+            with self.subTest(text=text):
+                self.assertTrue(speech.private_text(text))
+        for text in ("温度 36.5 度","3.14","Note: tea time","A/B","明天见。OK！","AI：早上好"):
+            with self.subTest(text=text):
+                self.assertFalse(speech.private_text(text))
+
+    def test_no_diary_tts(self):
+        self.cap(1000)
+        with store.db() as q:
+            q("INSERT INTO chat_options VALUES(?,?,?)",self.f,"reply",'{"screening":"x"}')
+        self.assertIn(self.say().status_code,(403,409))
+        self.assertFalse(self.sent)

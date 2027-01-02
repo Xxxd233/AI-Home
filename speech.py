@@ -5,10 +5,22 @@ import unicodedata
 
 
 def private_text(text):
-    normalized=unicodedata.normalize("NFKC",text).casefold()
+    normalized=unicodedata.normalize("NFKC",text)
     compact="".join(c for c in normalized if unicodedata.category(c)!="Cf")
-    return (len(compact.splitlines())>1 or "http" in compact or
-            bool(re.search(r"[@/\\\x60]|[a-z][a-z0-9+.\-]*:|[\w-]+[.。][a-z0-9-]+",compact)))
+    if len(compact.splitlines())>1 or re.search(
+            r"(?i)@|`|//|(?:https?|ftp|mailto|file|data|tel|sms|javascript):|\bwww[.。]",compact):
+        return True
+    # Inspect Unicode labels before case folding. A sentence-ending ideographic
+    # stop followed by a short uppercase exclamation is ordinary prose.
+    for match in re.finditer(r"[\w-]+([.。])(?=([\w-]+))",compact):
+        label=match[2]
+        end=match.end()+len(label)
+        if match[1]=="。" and label.isascii() and label.isalpha() and label.isupper() and len(label)<=3 and compact[end:end+1]=="!":
+            continue
+        if any(ch.isalpha() for ch in label):
+            return True
+    return bool(re.search(r"(?:\d{1,3}\.){3}\d{1,3}|[.。]\d+[/?#]",compact))
+
 
 import life
 import os
@@ -21,6 +33,7 @@ import wave
 import httpx
 from fastapi import HTTPException, Response
 
+import outbound
 import gateway
 import spending
 from store import db
@@ -100,6 +113,7 @@ def render(r,source,auto,lock,get,cancel):
         rows=q("SELECT answer FROM turn WHERE resident=? AND request_id=?",r,source)
         if not rows:
             raise HTTPException(404)
+        outbound.require_public(q,r,source)
         text=rows[0]["answer"].strip()
         if auto and (not text or len(text)>100 or private_text(text)
                      or not 7<=life.local(gateway.now()).hour<23):

@@ -1,5 +1,6 @@
 import initiative
 """Low-frequency private reflection. Deliberately no chat-history or tool access."""
+import outbound
 import hashlib
 import json
 import os
@@ -66,10 +67,10 @@ def screening_routes(model):
 def authorized(q,r,item):
     rows=q("SELECT options FROM chat_options WHERE resident=? AND request_id=?",r,item["source"])
     options=json.loads(rows[0]["options"]) if rows else {}
-    if "screening" not in options:
-        if item["source"].startswith("screen_") and "text" not in options and "auto_memory" not in options:
-            raise ValueError
+    if not outbound.screening(q,r,item["source"]):
         return routes(item["model"])
+    if not isinstance(options,dict) or "screening" not in options:
+        raise ValueError
     reviewer,answer,identity=screening_routes(item["model"])
     if options.get("review_identity")!=identity:
         raise ValueError

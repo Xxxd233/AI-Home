@@ -13,6 +13,7 @@ import retrieval
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
+import outbound
 import gateway
 from store import db
 
@@ -75,11 +76,13 @@ def parse(content, tone):
 def chat_context(q, r, context_id, memory_source):
     context, refs = {}, []
     if context_id is not None:
+        outbound.require_public(q,r,context_id)
         rows = q("SELECT question,answer FROM turn WHERE resident=? AND request_id=?", r, context_id)
         if not rows:
             raise HTTPException(404, "找不到指定对话")
         context["对话"] = rows[0]
     if memory_source is not None:
+        outbound.require_public(q,r,memory_source)
         topics = q("SELECT DISTINCT topic FROM memory WHERE resident=? AND source=?",
                    r, memory_source)
         if len(topics) != 1:
